@@ -36,6 +36,11 @@ h2 { font-size: clamp(1.7rem, 3vw, 2.4rem); line-height: 1.12; letter-spacing: -
 .button.first:hover { filter: brightness(1.08); }
 .small { margin-top: 18px; color: var(--muted); font-size: 14px; }
 
+/* What Khana is for, before anything else it can do. */
+.goals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 44px; padding-block: 44px 76px; border-top: 1px solid var(--border); }
+.goals h2 { font-size: 1.4rem; }
+.goals p { margin-top: 12px; }
+
 /* A piece of Khana that works. */
 .review { overflow: hidden; border: 1px solid var(--border); border-radius: 14px; background: var(--bg); box-shadow: 0 24px 60px #0006; direction: ltr; text-align: left; }
 .review header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-height: 52px; padding: 8px 12px 8px 18px; border-bottom: 1px solid var(--border); background: var(--panel); color: var(--muted); font-size: 13px; }
@@ -107,11 +112,11 @@ h2 { font-size: clamp(1.7rem, 3vw, 2.4rem); line-height: 1.12; letter-spacing: -
 .bottom span { margin-inline-end: auto; }
 
 @media (max-width: 940px) {
-  .hero, .part, .leave ul, .systems { grid-template-columns: minmax(0, 1fr); }
+  .hero, .goals, .part, .leave ul, .systems { grid-template-columns: minmax(0, 1fr); }
   .hero { gap: 44px; padding-block: 52px; }
   .part { gap: 26px; } .part:nth-child(even) > div { order: 0; }
   .parts { gap: 72px; padding-block: 72px; }
-  .leave ul { gap: 26px; }
+  .leave ul, .goals { gap: 26px; }
 }
 @media (max-width: 560px) {
   .wrap { width: calc(100% - 32px); }
