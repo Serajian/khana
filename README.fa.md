@@ -48,7 +48,17 @@
 
 **[خوانا را برای سیستم خودتان دانلود کنید](https://serajian.github.io/khana/fa/#get).** نسخه‌های قبلی در [صفحه‌ی نسخه‌ها](https://github.com/Serajian/khana/releases) هستند. برای مک‌های Apple silicon و Intel و برای لینوکس به شکل AppImage و `tar.gz` ساخته می‌شود. وقتی نسخه‌ی تازه‌ای بیاید، خوانا خبر می‌دهد و با یک کلیک روی **Update** نصبش می‌کند.
 
-**برنامه امضا ندارد.** روی مک یک بار بازش کنید، **Done** را بزنید و بعد در **System Settings → Privacy & Security** دکمه‌ی **Open Anyway** را بزنید.
+روی مک با Homebrew هم نصب می‌شود:
+
+</div>
+
+```sh
+brew install --cask serajian/tap/khana
+```
+
+<div dir="rtl">
+
+**برنامه امضا ندارد.** اگر فایل مک را خودتان دانلود کرده‌اید، یک بار بازش کنید، **Done** را بزنید و بعد در **System Settings → Privacy & Security** دکمه‌ی **Open Anyway** را بزنید.
 
 اگر دوست دارید خودتان بسازید، به git و [Rust](https://rustup.rs) نیاز دارید و روی مک به ابزار خط فرمان Xcode. روی دبیان و اوبونتو اول `packaging/linux-packages.sh` را اجرا کنید.
 
