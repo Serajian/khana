@@ -131,9 +131,12 @@ fn tokens(line: &str) -> Vec<&str> {
     tokens
 }
 
+/// The parts of a line that changed, in bytes.
+pub type Words = Vec<Range<usize>>;
+
 /// The words that differ between two versions of a line, or `None` when the
 /// lines have too little in common for word marks to help.
-pub fn words(old: &str, new: &str) -> Option<(Vec<Range<usize>>, Vec<Range<usize>>)> {
+pub fn words(old: &str, new: &str) -> Option<(Words, Words)> {
     if old.len().max(new.len()) > MAX_WORD_LINE {
         return None;
     }

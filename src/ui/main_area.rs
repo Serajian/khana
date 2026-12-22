@@ -1,0 +1,393 @@
+//! The middle of the window: file tabs, the toolbar of the file and the file itself.
+
+use gpui::accesskit::Role;
+use gpui::{ClickEvent, Context, IntoElement, MouseButton, Window, div, prelude::*, px};
+
+use super::code::View;
+use super::header::with_key;
+use super::kit::{button, checkbox, icon_button, line, link, primary, segments, tap, theme, tip};
+use super::side::{file_name, status_color, status_letter};
+use super::{Command, Khana, Side, base_name};
+use crate::core::document::Body;
+use crate::core::git::Status;
+use crate::core::review::Viewed;
+use crate::icons::Icon;
+
+impl Khana {
+    pub fn main_area(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let file = self.current().and_then(|project| project.shown.file.as_ref()).is_some();
+        let area = div().id("main").role(Role::Main).flex_1().min_w_0().flex().flex_col().bg(t.bg);
+        if self.workspace.open.is_none() {
+            return area.child(self.welcome(cx));
+        }
+        area.child(self.file_tabs(cx)).children(self.toolbar(window, cx)).child(if file {
+            self.file(cx).into_any_element()
+        } else {
+            self.no_file(cx).into_any_element()
+        })
+    }
+
+    fn file_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let tabs = self.current().into_iter().flat_map(|project| {
+            project.shown.tabs.iter().enumerate().map(move |(at, tab)| (project, at, tab))
+        });
+        let tabs: Vec<_> = tabs
+            .into_iter()
+            .map(|(project, at, tab)| {
+                let on = project.shown.file.as_ref() == Some(&tab.path);
+                let status = project.change(&tab.path).map(|change| change.status);
+                let name = file_name(&tab.path).to_string();
+                let (pick, close, middle) = (tab.path.clone(), tab.path.clone(), tab.path.clone());
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .relative()
+                    .border_r_1()
+                    .border_color(t.border)
+                    .child(
+                        tap(("file", at), name.clone(), t)
+                            .role(Role::Tab)
+                            .aria_selected(on)
+                            .h_full()
+                            .pl(px(16.))
+                            .pr(px(6.))
+                            .gap(px(8.))
+                            .text_color(if on { t.strong } else { t.muted })
+                            .hover(|style| style.text_color(t.strong))
+                            .tooltip(tip(tab.path.clone()))
+                            .on_click(cx.listener(move |this, _, _, cx| this.pick(&pick, None, cx)))
+                            .on_mouse_down(
+                                MouseButton::Middle,
+                                cx.listener(move |this, _, _, cx| this.close_tab(&middle, cx)),
+                            )
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .when(status == Some(Status::Deleted), |it| it.line_through())
+                                    .child(name.clone()),
+                            )
+                            .children(status.map(|status| {
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(status_color(status, t))
+                                    .child(status_letter(status))
+                            })),
+                    )
+                    .child(
+                        icon_button(("close", at), Icon::Close, 28., format!("Close {name}"), t)
+                            .mr(px(6.))
+                            .on_click(cx.listener(move |this, _, _, cx| this.close_tab(&close, cx))),
+                    )
+                    .when(on, |it| {
+                        it.child(div().absolute().left_0().right_0().bottom_0().h(px(2.)).bg(t.accent))
+                    })
+            })
+            .collect();
+        let choice = |label: &'static str, view: View| {
+            (label.into(), self.view == view, Self::press(cx, move |this, _, cx| this.set_view(view, cx)))
+        };
+        let views = [
+            choice("Unified", View::Unified),
+            choice("Side by side", View::Split),
+            choice("Code", View::Code),
+        ];
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .h(px(44.))
+            .pr(px(12.))
+            .border_b_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .id("file-tabs")
+                    .role(Role::TabList)
+                    .aria_label("Open files")
+                    .flex()
+                    .h_full()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.tabs_scroll)
+                    .children(tabs),
+            )
+            .child(segments("view", 30., false, views, t))
+    }
+
+    fn toolbar(&self, _: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let t = theme(cx);
+        let project = self.current()?;
+        let path = project.shown.file.as_ref()?;
+        let document = project.open_document();
+        let editing = self.editing.is_some();
+        let change = project.change(path).filter(|_| !editing);
+        let keys = &self.settings.keys;
+        let crumb = match change.and_then(|change| change.from.as_ref()) {
+            Some(from) => format!("{from}  →  {path}"),
+            None => path.clone(),
+        };
+        let story = match change {
+            _ if editing => "Editing".to_string(),
+            Some(change) => project.story(change),
+            None if !project.ready || document.is_none() => String::new(),
+            None if !project.has_git() => "No Git".into(),
+            None => "No changes in this file".into(),
+        };
+        let counts = change.map(|change| {
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(div().text_color(t.added).child(format!("+{}", change.added)))
+                .child(div().text_color(t.removed).child(format!("−{}", change.removed)))
+        });
+        let review = change.map(|_| {
+            let viewed = project.viewed(path) == Viewed::Yes;
+            let count = document.map_or(0, |document| document.hunks.len());
+            let at = self.code.read(cx).hunk;
+            let place = if count > 0 { format!("Change {} of {count}", at + 1) } else { "Whole file".into() };
+            let flip = |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
+                this.run(Command::Viewed, window, cx);
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(14.))
+                .child(
+                    tap("mark-viewed", "Viewed", t)
+                        .role(Role::CheckBox)
+                        .aria_toggled(if viewed {
+                            gpui::accesskit::Toggled::True
+                        } else {
+                            gpui::accesskit::Toggled::False
+                        })
+                        .gap(px(7.))
+                        .h(px(32.))
+                        .px(px(10.))
+                        .border_1()
+                        .border_color(t.border)
+                        .rounded(px(6.))
+                        .text_color(t.text)
+                        .hover(|style| style.bg(t.sel))
+                        .tooltip(tip(with_key("Mark as viewed", keys.text(Command::Viewed))))
+                        .on_click(cx.listener(flip))
+                        .child(checkbox("viewed-box", "Viewed", viewed, t).tab_stop(false))
+                        .child("Viewed"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(div().px(px(6.)).text_color(t.text).whitespace_nowrap().child(place))
+                        .child(
+                            icon_button(
+                                "previous",
+                                Icon::Up,
+                                32.,
+                                with_key("Previous change", keys.text(Command::Previous)),
+                                t,
+                            )
+                            .border_1()
+                            .border_color(t.border)
+                            .bg(t.panel)
+                            .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
+                        )
+                        .child(
+                            icon_button(
+                                "next",
+                                Icon::Down,
+                                32.,
+                                with_key("Next change", keys.text(Command::Next)),
+                                t,
+                            )
+                            .border_1()
+                            .border_color(t.border)
+                            .bg(t.panel)
+                            .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(4.))
+                        .child(
+                            button("reject", "Reject", t)
+                                .text_color(t.removed)
+                                .tooltip(tip("Put the old code back for this change"))
+                                .on_click(cx.listener(|this, _, _, cx| this.resolve(false, cx))),
+                        )
+                        .child(
+                            button("accept", "Accept", t)
+                                .text_color(t.added)
+                                .tooltip(tip("Keep this change and take it off the list"))
+                                .on_click(cx.listener(|this, _, _, cx| this.resolve(true, cx))),
+                        ),
+                )
+        });
+        let last = project.last.as_ref().filter(|last| last.0 == *path && !editing).map(|(_, accepted)| {
+            let text = if *accepted { "Change accepted." } else { "Change rejected." };
+            div()
+                .id("last")
+                .role(Role::Status)
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_color(t.text)
+                .child(text)
+                .child(link("restore", "Restore", t).on_click(cx.listener(|this, _, _, cx| this.restore(cx))))
+        });
+        let edit = document.is_some_and(|document| document.can_edit()) && !editing;
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(14.))
+                .gap_y(px(6.))
+                .min_h(px(44.))
+                .pl(px(16.))
+                .pr(px(12.))
+                .py(px(5.))
+                .border_b_1()
+                .border_color(t.border)
+                .text_size(px(12.))
+                .text_color(t.muted)
+                .child(line(crumb).max_w_full())
+                .child(div().flex_1())
+                .child(
+                    div().flex().items_center().gap(px(8.)).whitespace_nowrap().child(story).children(counts),
+                )
+                .children(review)
+                .children(last)
+                .when(edit, |it| {
+                    let start =
+                        |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
+                            this.start_edit(window, cx);
+                        };
+                    it.child(button("edit", "Edit", t).text_color(t.text).on_click(cx.listener(start)))
+                })
+                .when(editing, |it| {
+                    it.child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .child(
+                                button("edit-cancel", "Cancel", t)
+                                    .text_color(t.text)
+                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
+                            )
+                            .child(
+                                primary("edit-save", "Save", t)
+                                    .on_click(cx.listener(|this, _, _, cx| this.save_edit(cx))),
+                            ),
+                    )
+                }),
+        )
+    }
+
+    fn file(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let area = div().flex_1().min_h_0().flex().flex_col();
+        if let Some(editing) = &self.editing {
+            return area.child(div().flex_1().min_h_0().pt(px(8.)).pl(px(84.)).child(editing.editor.clone()));
+        }
+        let Some(document) = self.current().and_then(|project| project.open_document()) else { return area };
+        let about = match document.body {
+            Body::Text => None,
+            Body::Binary => Some("This is not a text file, so there is nothing to show."),
+            Body::TooLarge => Some("This file is too large to show."),
+            Body::Submodule => {
+                Some("This is another repository inside this one. Open it as its own project.")
+            }
+            Body::Missing => Some("This file is not on disk any more."),
+        };
+        if let Some(about) = about {
+            return area.items_center().justify_center().text_color(t.muted).child(about);
+        }
+        let heads = (self.view == View::Split).then(|| {
+            let base = self.current().map_or("", |project| base_name(project.listing.base));
+            let head = |text: String| div().flex_1().px(px(16.)).py(px(6.)).child(text);
+            div()
+                .flex()
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(t.muted)
+                .bg(t.panel)
+                .border_b_1()
+                .border_color(t.border)
+                .child(head(format!("Before: {base}")).border_r_1().border_color(t.border))
+                .child(head("After: files on disk".into()))
+        });
+        area.children(heads).child(div().flex_1().min_h_0().child(self.code.clone()))
+    }
+
+    fn big_buttons(
+        &self,
+        title: &'static str,
+        buttons: Vec<(&'static str, String, super::Act)>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = theme(cx);
+        let buttons = buttons.into_iter().map(|(label, key, act)| {
+            tap(label, label, t)
+                .justify_between()
+                .h(px(40.))
+                .px(px(12.))
+                .border_1()
+                .border_color(t.border)
+                .rounded(px(8.))
+                .bg(t.panel)
+                .hover(|style| style.bg(t.sel))
+                .on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
+                .child(label)
+                .child(div().text_size(px(11.5)).text_color(t.muted).child(key))
+        });
+        let buttons: Vec<_> = buttons.collect();
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(18.))
+            .child(
+                div()
+                    .text_size(px(18.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.strong)
+                    .child(title),
+            )
+            .child(div().flex().flex_col().gap(px(4.)).w(px(320.)).children(buttons))
+    }
+
+    fn no_file(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let keys = &self.settings.keys;
+        let run = |command: Command| -> super::Act {
+            std::rc::Rc::new(move |this, window, cx| this.run(command, window, cx))
+        };
+        let search = if keys.jetbrains() { "Search everywhere" } else { "Command palette" };
+        let show: super::Act = std::rc::Rc::new(|this, _, cx| this.show_side(Some(Side::Changes), cx));
+        let buttons = vec![
+            (search, keys.text(Command::Palette), run(Command::Palette)),
+            ("Go to file", keys.text(Command::Files), run(Command::Files)),
+            ("Review the first change", keys.text(Command::Next), run(Command::Next)),
+            ("Show changed files", keys.text(Command::Changes), show),
+        ];
+        self.big_buttons("No file open", buttons, cx)
+    }
+
+    /// The first thing a new user sees.
+    fn welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let open: super::Act = std::rc::Rc::new(|this, window, cx| this.open_folder(window, cx));
+        let key = if cfg!(target_os = "macos") { "⌘O" } else { "Ctrl+O" };
+        self.big_buttons("Open a project to start", vec![("Open a project folder", key.into(), open)], cx)
+    }
+}

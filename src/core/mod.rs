@@ -1,9 +1,15 @@
 //! Everything Khana knows about code, without any drawing.
 
+pub mod buffer;
 pub mod diff;
+pub mod document;
+pub mod engine;
 pub mod git;
 pub mod processes;
 pub mod review;
+pub mod search;
 pub mod store;
 pub mod syntax;
+pub mod tree;
 pub mod watch;
+pub mod workspace;

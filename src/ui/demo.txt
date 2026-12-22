@@ -1,0 +1,216 @@
+== api-server/internal/auth/session.go
+ package auth
+
+ import (
+ 	"errors"
++	"log"
+ 	"time"
+ )
+
+ // ErrExpired is returned for a session past its expiry.
+ var ErrExpired = errors.New("session expired")
+
+ // Session is one signed-in user.
+ type Session struct {
+ 	ID       string
+ 	UserID   int64
+ 	ClientIP string
+ 	Created  time.Time
+ 	Expires  time.Time
++	LastSeen time.Time
+ }
+
+ // New creates a session that lasts for ttl.
+ func New(userID int64, ip string, ttl time.Duration) *Session {
+ 	now := time.Now()
+ 	return &Session{
+ 		ID:       newID(),
+ 		UserID:   userID,
+ 		ClientIP: ip,
+ 		Created:  now,
+ 		Expires:  now.Add(ttl),
+ 	}
+ }
+
+ // Validate checks the session and its expiry.
+ func Validate(s *Session) error {
+ 	if s == nil {
+-		return nil
++		return errors.New("nil session")
+ 	}
+-	if s.Expires.Before(time.Now()) {
++	if time.Now().After(s.Expires) {
+ 		return ErrExpired
+ 	}
++	s.LastSeen = time.Now()
++	log.Printf("session %s validated for user %d from %s, %s left before expiry, last seen %s", s.ID, s.UserID, s.ClientIP, s.Remaining(), s.LastSeen.Format(time.RFC3339))
+ 	return nil
+ }
+
+ // Extend moves the expiry forward by ttl.
+ func (s *Session) Extend(ttl time.Duration) {
+ 	s.Expires = time.Now().Add(ttl)
+ }
+
+ // Age returns how long the session has existed.
+ func (s *Session) Age() time.Duration {
+ 	return time.Since(s.Created)
+ }
+
+ // Remaining returns the time left before expiry.
+ func (s *Session) Remaining() time.Duration {
+-	return s.Expires.Sub(time.Now())
++	return time.Until(s.Expires)
+ }
+== api-server/internal/auth/limits.go
++package auth
++
++import "time"
++
++// Limiter caps login attempts per user.
++type Limiter struct {
++	Max    int
++	Window time.Duration
++}
++
++// NewLimiter allows max attempts per minute.
++func NewLimiter(max int) *Limiter {
++	return &Limiter{Max: max, Window: time.Minute}
++}
++
++// Allow reports whether user may try again.
++func (l *Limiter) Allow(user string) bool {
++	return true
++}
+== api-server/internal/auth/legacy.go
+-package auth
+-
+-// CheckV1 validates tokens from the first API version.
+-func CheckV1(token string) bool {
+-	return len(token) == 32
+-}
+== api-server/internal/auth/token.go
+ package auth
+
+ // Token is a signed session token.
+ type Token struct {
+ 	Value  string
+ 	Expiry int64
+ }
+== api-server/internal/db/store.go
+ package db
+
+ import "database/sql"
+
+ // Store wraps the database connection.
+ type Store struct {
+ 	conn *sql.DB
+ }
+
+ // Ping checks that the database answers.
+ func (s *Store) Ping() error {
+ 	return s.conn.Ping()
+ }
+
+ // Close releases the connection.
+ func (s *Store) Close() error {
+-	s.conn.Close()
+-	return nil
++	return s.conn.Close()
+ }
+== api-server/internal/settings.go < internal/config.go
+ package internal
+
+ import "time"
+
+-// Config holds values read at startup.
+-type Config struct {
++// Settings holds values read at startup.
++type Settings struct {
+ 	Addr       string
+ 	SessionTTL time.Duration
+ }
+
+ // Validate reports settings that cannot work.
+ func Validate(addr string, ttl time.Duration) bool {
+ 	return addr != "" && ttl > 0
+ }
+
+ // Load returns the defaults for env.
+-func Load(env string) Config {
+-	return Config{Addr: ":8080", SessionTTL: 24 * time.Hour}
++func Load(env string) Settings {
++	return Settings{Addr: ":8080", SessionTTL: 12 * time.Hour}
+ }
+== api-server/cmd/main.go
+ package main
+
+ import "example.com/api/internal"
+
+ func main() {
+ 	cfg := internal.Load("dev")
+ 	serve(cfg.Addr)
+ }
+== api-server/go.mod
+ module example.com/api
+
+ go 1.23
+== api-server/README.md
+ # api-server
+
+ Session and auth service.
+== web-app/src/cart.ts
+ import { Item } from "./types";
+
+ export function total(items: Item[]): number {
+-  return items.reduce((sum, i) => sum + i.price, 0);
++  return items.reduce((sum, i) => sum + i.price * i.quantity, 0);
+ }
+
+ export function count(items: Item[]): number {
+   return items.length;
+ }
+== web-app/src/api.ts
++export async function loadCart(id: string) {
++  const res = await fetch("/api/cart/" + id);
++  if (!res.ok) throw new Error("cart " + res.status);
++  return res.json();
++}
+== web-app/src/types.ts
+ export interface Item {
+   id: string;
+   price: number;
+   quantity: number;
+ }
+== web-app/package.json
+ {
+   "name": "web-app",
+   "private": true
+ }
+== shop-web/src/checkout.ts
+ export function shipping(total: number): number {
+-  return total > 50 ? 0 : 5;
++  return total >= 50 ? 0 : 5;
+ }
+== shop-api/main.go
+ package main
+
+ func main() {
+ 	serve(":9000")
+ }
+== shop-admin/src/orders.ts
+ export const PAGE_SIZE =
+-  20;
++  50;
+== cli-tool/src/main.rs
+ fn main() {
+     println!("hello");
+ }
+== infra/main.tf
+ terraform {
+   required_version = ">= 1.6"
+ }
+== docs-site/index.md
+ # Docs
+
+ Start here.

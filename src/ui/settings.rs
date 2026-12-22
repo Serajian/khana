@@ -1,0 +1,319 @@
+//! The settings panel on the right.
+
+use gpui::accesskit::{Role, Toggled};
+use gpui::{ClickEvent, Context, IntoElement, Keystroke, Window, div, prelude::*, px};
+
+use super::code::View;
+use super::kit::{checkbox, heading, icon_button, link, ring, segments, select, tap, theme};
+use super::menu::{Item, item};
+use super::{Khana, Settings};
+use crate::icons::Icon;
+use crate::keymap::{COMMANDS, Command, Keymap};
+use crate::theme::ThemeId;
+
+/// A pressed key the way the keymap writes it, when it can be a shortcut.
+pub fn written(press: &Keystroke) -> Option<String> {
+    let m = press.modifiers;
+    let function = press.key.len() > 1 && press.key.starts_with('f') && press.key[1..].parse::<u8>().is_ok();
+    // A plain letter would stop the user from typing it.
+    if !(m.platform || m.control || m.alt || function) {
+        return None;
+    }
+    let names = [(m.platform, "cmd-"), (m.control, "ctrl-"), (m.alt, "alt-"), (m.shift, "shift-")];
+    Some(names.iter().filter(|it| it.0).map(|it| it.1).collect::<String>() + &press.key)
+}
+
+impl Khana {
+    /// Takes the pressed key for the command that waits for one.
+    pub fn record(&mut self, press: &Keystroke, cx: &mut Context<Self>) {
+        let plain = !press.modifiers.modified();
+        match press.key.as_str() {
+            "escape" => self.recording = None,
+            "backspace" | "delete" if plain => {
+                if let Some(command) = self.recording.take() {
+                    self.change_settings(cx, |settings| settings.keys.clear(command));
+                }
+            }
+            _ => {
+                if let (Some(key), Some(command)) = (written(press), self.recording) {
+                    self.recording = None;
+                    self.change_settings(cx, |settings| settings.keys.set(command, &key));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn settings_panel(&self, _: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !self.settings_open {
+            return None;
+        }
+        let t = theme(cx);
+        let now = &self.settings;
+        let section = || div().flex().flex_col().gap(px(10.));
+        let change =
+            |change: fn(&mut Settings)| Self::press(cx, move |this, _, cx| this.change_settings(cx, change));
+
+        let themes = ThemeId::ALL.map(|id| {
+            let look = id.theme();
+            let on = now.theme == id;
+            let strip =
+                |share: f32, color: gpui::Rgba| div().h_full().flex_basis(gpui::relative(share)).bg(color);
+            tap(look.name, look.name, t)
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .w(px(135.))
+                .h(px(64.))
+                .p(px(8.))
+                .flex_col()
+                .items_start()
+                .justify_between()
+                .border_1()
+                .border_color(if on { t.accent } else { t.border })
+                .when(on, |it| it.shadow(vec![ring(t.accent, 1.)]))
+                .rounded(px(10.))
+                .bg(t.bg)
+                .on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.change_settings(cx, |settings| settings.theme = id)
+                    }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .h(px(22.))
+                        .rounded(px(5.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(t.border)
+                        .child(strip(0.5, look.bg))
+                        .child(strip(0.25, look.accent))
+                        .child(strip(0.25, look.keyword)),
+                )
+                .child(div().text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM).child(look.name))
+        });
+
+        let split = now.diff == View::Split;
+        let diffs = [
+            ("Unified".into(), !split, Self::press(cx, |this, _, cx| this.set_view(View::Unified, cx))),
+            ("Side by side".into(), split, Self::press(cx, |this, _, cx| this.set_view(View::Split, cx))),
+        ];
+
+        let toggle = |label: &'static str, on: bool, flip: fn(&mut Settings)| {
+            tap(label, label, t)
+                .role(Role::CheckBox)
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .gap(px(10.))
+                .min_h(px(36.))
+                .on_click(cx.listener(move |this, _, _, cx| this.change_settings(cx, flip)))
+                .child(checkbox("box", label, on, t).tab_stop(false))
+                .child(label)
+        };
+        let toggles = [
+            toggle("Wrap long lines", now.wrap, |settings| settings.wrap = !settings.wrap),
+            toggle("Hide unchanged lines", now.fold, |settings| settings.fold = !settings.fold),
+            toggle("Notify me when an agent finishes", now.notify, |settings| {
+                settings.notify = !settings.notify
+            }),
+        ];
+        let after = now.done_after;
+        let quiet = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .min_h(px(40.))
+            .child("Agent is done after no edits for")
+            .child(
+                select("done-after", "Agent is done after no edits for", format!("{after} s"), t)
+                    .w(px(76.))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        let choice = |seconds: u64| Item {
+                            on: seconds == after,
+                            ..item(format!("{seconds} s"), move |this, _, cx| {
+                                this.change_settings(cx, |settings| settings.done_after = seconds);
+                            })
+                        };
+                        this.open_menu(
+                            event.position(),
+                            [5, 10, 20, 30, 60, 120].map(choice).into(),
+                            window,
+                            cx,
+                        );
+                    })),
+            );
+
+        let keys = &now.keys;
+        let custom = keys.keymap == Keymap::Custom;
+        let keymaps = [
+            (
+                "JetBrains".into(),
+                keys.keymap == Keymap::JetBrains,
+                change(|it| it.keys.keymap = Keymap::JetBrains),
+            ),
+            ("VS Code".into(), keys.keymap == Keymap::VsCode, change(|it| it.keys.keymap = Keymap::VsCode)),
+            ("Custom".into(), custom, change(|it| it.keys.keymap = Keymap::Custom)),
+        ];
+        let base = keys.base;
+        let base_name = if base == Keymap::VsCode { "VS Code" } else { "JetBrains" };
+        let copied = custom.then(|| {
+            div().flex().items_center().justify_between().child("Copied from").child(
+                select("key-base", "Copied from", base_name, t).w(px(120.)).on_click(cx.listener(
+                    move |this, event: &ClickEvent, window, cx| {
+                        let choice = |label: &'static str, it: Keymap| Item {
+                            on: it == base,
+                            ..item(label, move |this, _, cx| {
+                                this.change_settings(cx, |settings| settings.keys.base = it);
+                            })
+                        };
+                        let items =
+                            vec![choice("JetBrains", Keymap::JetBrains), choice("VS Code", Keymap::VsCode)];
+                        this.open_menu(event.position(), items, window, cx);
+                    },
+                )),
+            )
+        });
+        let row = |label: &'static str, key: String| {
+            let key_box = div()
+                .px(px(7.))
+                .py(px(2.))
+                .rounded(px(5.))
+                .bg(t.bg)
+                .border_1()
+                .border_color(t.border)
+                .text_color(t.strong)
+                .text_size(px(11.5))
+                .whitespace_nowrap()
+                .child(key);
+            (label, key_box)
+        };
+        let line = || {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .min_h(px(32.))
+                .border_b_1()
+                .border_color(t.border)
+                .text_size(px(12.))
+        };
+        let shortcuts = COMMANDS.iter().filter_map(|(command, label, _)| {
+            let waiting = self.recording == Some(*command);
+            let text = match keys.text(*command) {
+                _ if waiting => "Press keys…".into(),
+                text if !text.is_empty() => text,
+                _ if custom => "None".into(),
+                _ => return None,
+            };
+            let label =
+                if *command == Command::Palette && !keys.jetbrains() { "Command palette" } else { *label };
+            let (label, key) = row(label, text);
+            let command = *command;
+            let change = custom.then(|| {
+                link(("change-key", command as usize), if waiting { "Cancel" } else { "Change" }, t)
+                    .aria_label(format!("Change keys: {label}"))
+                    .text_color(t.muted)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.recording = if this.recording == Some(command) { None } else { Some(command) };
+                        cx.notify();
+                    }))
+            });
+            Some(line().child(div().flex_1().child(label)).children(change).child(key))
+        });
+        let mac = cfg!(target_os = "macos");
+        let fixed = [
+            row("Move in file tree", if mac { "↑ ↓" } else { "Up Down" }.into()),
+            row("Open or close folder", if mac { "→ ←" } else { "Right Left" }.into()),
+        ]
+        .map(|(label, key)| line().child(div().flex_1().child(label)).child(key));
+        let hint = custom.then(|| {
+            div()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(t.muted)
+                .child("Press Change, then the new keys. Backspace takes the keys away, Escape cancels.")
+        });
+
+        Some(
+            div()
+                .id("settings-panel")
+                .role(Role::Complementary)
+                .aria_label("Settings")
+                .flex()
+                .flex_none()
+                .flex_col()
+                .gap(px(22.))
+                .w(px(320.))
+                .h_full()
+                .overflow_y_scroll()
+                .px(px(20.))
+                .pt(px(8.))
+                .pb(px(20.))
+                .bg(t.panel)
+                .border_l_1()
+                .border_color(t.border)
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_between()
+                        .min_h(px(36.))
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.strong)
+                                .child("Settings"),
+                        )
+                        .child(
+                            icon_button("close-settings", Icon::Close, 32., "Close settings", t)
+                                .mr(px(-8.))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.run(Command::Settings, window, cx)
+                                    }),
+                                ),
+                        ),
+                )
+                .child(
+                    section()
+                        .child(heading("Theme", t))
+                        .child(div().flex().flex_wrap().gap(px(8.)).children(themes)),
+                )
+                .child(
+                    section()
+                        .child(heading("Default diff view", t))
+                        .child(segments("diff", 34., true, diffs, t)),
+                )
+                .child(section().gap(px(2.)).child(heading("Review", t)).children(toggles).child(quiet))
+                .child(
+                    section()
+                        .child(heading("Keymap", t))
+                        .child(segments("keymap", 34., true, keymaps, t))
+                        .children(copied)
+                        .children(hint)
+                        .child(div().flex().flex_col().children(shortcuts).children(fixed)),
+                ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shortcut_needs_more_than_a_letter() {
+        let keys = [
+            ("a", None),
+            ("shift-a", None),
+            ("f5", Some("f5")),
+            ("shift-cmd-a", Some("cmd-shift-a")),
+            ("shift-alt-ctrl-n", Some("ctrl-alt-shift-n")),
+        ];
+        for (pressed, expected) in keys {
+            assert_eq!(written(&Keystroke::parse(pressed).unwrap()).as_deref(), expected, "{pressed}");
+        }
+    }
+}

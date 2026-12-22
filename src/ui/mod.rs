@@ -1,0 +1,780 @@
+//! The window and everything in it.
+
+mod code;
+mod editor;
+mod header;
+mod kit;
+mod main_area;
+mod menu;
+mod notices;
+mod palette;
+mod project;
+mod settings;
+#[cfg(all(test, target_os = "macos"))]
+mod shots;
+mod side;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use gpui::{
+    Action, App, Bounds, Context, Decorations, Entity, ExternalPaths, FocusHandle, Focusable, KeyBinding,
+    KeyBindingContextPredicate, KeyDownEvent, Menu, MenuItem, Modifiers, ModifiersChangedEvent, OsAction,
+    PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, Subscription, Task, TitlebarOptions,
+    UniformListScrollHandle, Window, WindowBounds, WindowDecorations, WindowOptions, actions, div, point,
+    prelude::*, px, size,
+};
+use serde::{Deserialize, Serialize};
+
+use self::code::{CodeEvent, CodeView, View};
+use self::editor::Editor;
+use self::kit::{Look, UI_FONT, theme};
+use self::project::{Project, Shown, Sort};
+use crate::core::document::Document;
+use crate::core::processes::{Monitor, Sample};
+use crate::core::store;
+use crate::core::workspace::Workspace;
+use crate::keymap::{COMMANDS, Command, DOUBLE_SHIFT, Keymap, Keys};
+use crate::theme::ThemeId;
+
+/// Two presses of Shift within this time are one command.
+const DOUBLE: Duration = Duration::from_millis(400);
+/// How often to look at running programs.
+const LOOK: Duration = Duration::from_secs(3);
+/// Wait this long before writing the session, so scrolling does not write a file each time.
+const REMEMBER: Duration = Duration::from_millis(600);
+
+actions!(khana, [Quit, OpenFolder, FocusNext, FocusPrevious, Minimize, Zoom]);
+
+/// Runs a command of the keymap.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = khana, no_json)]
+pub struct Run(pub Command);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Project,
+    Changes,
+    Bookmarks,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: ThemeId,
+    pub keys: Keys,
+    pub wrap: bool,
+    pub fold: bool,
+    pub notify: bool,
+    /// Seconds without an edit after which an agent counts as done.
+    pub done_after: u64,
+    pub diff: View,
+    pub sort: Sort,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            theme: ThemeId::default(),
+            keys: Keys::default(),
+            wrap: false,
+            fold: true,
+            notify: true,
+            done_after: 10,
+            diff: View::Unified,
+            sort: Sort::Folder,
+        }
+    }
+}
+
+/// What comes back when Khana starts again.
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Session {
+    workspace: Workspace,
+    projects: HashMap<PathBuf, Shown>,
+    side: Option<Side>,
+    view: View,
+    /// Left, top, width and height.
+    window: Option<[f32; 4]>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Session {
+            workspace: Workspace::default(),
+            projects: HashMap::new(),
+            side: Some(Side::Project),
+            view: View::Unified,
+            window: None,
+        }
+    }
+}
+
+/// An agent finished in a project that is not in front.
+pub struct Note {
+    root: PathBuf,
+    agent: Option<&'static str>,
+    time: SystemTime,
+}
+
+pub struct Editing {
+    document: Arc<Document>,
+    /// The file ends its lines the Windows way.
+    windows: bool,
+    editor: Entity<Editor>,
+}
+
+struct Rename {
+    slot: usize,
+    editor: Entity<Editor>,
+    _events: Subscription,
+}
+
+pub enum Popup {
+    Palette(palette::Palette),
+    Menu(menu::Menu),
+    Bell,
+}
+
+/// Something a menu item or a palette row does.
+pub type Act = Rc<dyn Fn(&mut Khana, &mut Window, &mut Context<Khana>)>;
+
+pub struct Khana {
+    data: PathBuf,
+    /// Watches files and programs. Tests say themselves what changes.
+    live: bool,
+    settings: Settings,
+    workspace: Workspace,
+    projects: HashMap<PathBuf, Project>,
+    side: Option<Side>,
+    view: View,
+    popup: Option<Popup>,
+    settings_open: bool,
+    follow: bool,
+    notes: Vec<Note>,
+    /// The project of the message in the corner.
+    toast: Option<PathBuf>,
+    /// Something that went wrong.
+    notice: Option<SharedString>,
+    code: Entity<CodeView>,
+    editing: Option<Editing>,
+    rename: Option<Rename>,
+    /// The command that waits for its new key.
+    recording: Option<Command>,
+    sample: Sample,
+    focus: FocusHandle,
+    tree_focus: FocusHandle,
+    tree_scroll: UniformListScrollHandle,
+    /// Scroll the tree to the focused row with the next frame.
+    tree_follow: bool,
+    tabs_scroll: ScrollHandle,
+    projects_scroll: ScrollHandle,
+    shift: Option<Instant>,
+    window: Option<[f32; 4]>,
+    saving: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Khana {
+    pub fn new(data: PathBuf, live: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings: Settings = store::load(&data.join("settings.json"));
+        let session: Session = store::load(&data.join("session.json"));
+        let code = cx.new(CodeView::new);
+        let focus = cx.focus_handle();
+        let this = cx.weak_entity();
+        let _subscriptions = vec![
+            cx.subscribe_in(&code, window, Self::on_code),
+            // Something always has the focus, or no key would arrive.
+            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
+            cx.observe_pending_input(window, |_, _, cx| cx.notify()),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                this.window = Some(rect(window.window_bounds().get_bounds()));
+                this.remember(cx);
+            }),
+            cx.intercept_keystrokes(move |event, _, cx| {
+                this.update(cx, |this, cx| {
+                    if this.recording.is_some() {
+                        this.record(&event.keystroke, cx);
+                        cx.stop_propagation();
+                    }
+                })
+                .ok();
+            }),
+            cx.on_app_quit(|this, cx| {
+                this.save_session(cx);
+                async {}
+            }),
+        ];
+        window.focus(&focus, cx);
+        let mut khana = Khana {
+            data,
+            live,
+            settings,
+            workspace: session.workspace,
+            projects: HashMap::new(),
+            side: session.side,
+            view: session.view,
+            popup: None,
+            settings_open: false,
+            follow: false,
+            notes: Vec::new(),
+            toast: None,
+            notice: None,
+            code,
+            editing: None,
+            rename: None,
+            recording: None,
+            sample: Sample::default(),
+            focus,
+            tree_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            tree_scroll: UniformListScrollHandle::new(),
+            tree_follow: true,
+            tabs_scroll: ScrollHandle::new(),
+            projects_scroll: ScrollHandle::new(),
+            shift: None,
+            window: session.window,
+            saving: None,
+            _subscriptions,
+        };
+        khana.apply_settings(cx);
+        let mut shown = session.projects;
+        let roots: Vec<PathBuf> = khana.workspace.projects().cloned().collect();
+        for root in roots {
+            let shown = shown.remove(&root).unwrap_or_default();
+            khana.start_project(root, shown, window, cx);
+        }
+        if live {
+            khana.look_around(cx);
+        }
+        khana
+    }
+
+    /// Looks at running programs from time to time.
+    fn look_around(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut monitor = Monitor::default();
+            loop {
+                let look = cx.background_spawn(async move {
+                    let sample = monitor.sample(&[]);
+                    (monitor, sample)
+                });
+                let (back, sample) = look.await;
+                monitor = back;
+                let seen = this.update(cx, |this, cx| {
+                    this.sample = sample;
+                    this.look_at_agents(cx);
+                });
+                if seen.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(LOOK).await;
+            }
+        })
+        .detach();
+    }
+
+    fn on_code(&mut self, _: &Entity<CodeView>, event: &CodeEvent, _: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            CodeEvent::Picked => cx.notify(),
+            CodeEvent::Definition { .. } => {}
+        }
+    }
+
+    /// Shows a problem in the corner until the user closes it.
+    pub fn fail(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice = Some(text.into());
+        cx.notify();
+    }
+
+    /// Writes the session a moment later.
+    pub fn remember(&mut self, cx: &mut Context<Self>) {
+        self.saving = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REMEMBER).await;
+            this.update(cx, |this, cx| this.save_session(cx)).ok();
+        }));
+    }
+
+    fn save_session(&mut self, cx: &mut Context<Self>) {
+        self.leave(cx);
+        let session = Session {
+            workspace: self.workspace.clone(),
+            projects: self
+                .projects
+                .iter()
+                .map(|(root, project)| (root.clone(), project.shown.clone()))
+                .collect(),
+            side: self.side,
+            view: self.view,
+            window: self.window,
+        };
+        if let Err(error) = store::save(&self.data.join("session.json"), &session) {
+            self.fail(format!("The session was not saved: {error:#}"), cx);
+        }
+    }
+
+    pub fn change_settings(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
+        change(&mut self.settings);
+        self.apply_settings(cx);
+        if let Err(error) = store::save(&self.data.join("settings.json"), &self.settings) {
+            self.fail(format!("The settings were not saved: {error:#}"), cx);
+        }
+    }
+
+    fn apply_settings(&mut self, cx: &mut Context<Self>) {
+        cx.set_global(Look(self.settings.theme));
+        bind_keys(&self.settings.keys, cx);
+        self.show_view(cx);
+        cx.refresh_windows();
+    }
+
+    pub fn show_view(&mut self, cx: &mut Context<Self>) {
+        let (view, wrap, fold) = (self.view, self.settings.wrap, self.settings.fold);
+        self.code.update(cx, |code, cx| code.set(view, wrap, fold, cx));
+        cx.notify();
+    }
+
+    pub fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.view = view;
+        if view != View::Code && self.settings.diff != view {
+            self.change_settings(cx, |settings| settings.diff = view);
+        }
+        self.show_view(cx);
+        self.remember(cx);
+    }
+
+    pub fn show_side(&mut self, side: Option<Side>, cx: &mut Context<Self>) {
+        self.side = side;
+        self.remember(cx);
+        cx.notify();
+    }
+
+    /// Runs a command that came from a key or the palette.
+    pub fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        use palette::Mode;
+        let flip = |side: Side, now: Option<Side>| if now == Some(side) { None } else { Some(side) };
+        match command {
+            Command::Palette => {
+                let mode = if self.settings.keys.jetbrains() { Mode::All } else { Mode::Actions };
+                self.open_palette(mode, window, cx);
+            }
+            Command::Action => self.open_palette(Mode::Actions, window, cx),
+            Command::Files => self.open_palette(Mode::Files, window, cx),
+            Command::Symbols => self.open_palette(Mode::Symbols, window, cx),
+            Command::Text => self.open_palette(Mode::Text, window, cx),
+            Command::Line => self.open_palette(Mode::Line, window, cx),
+            Command::Next => self.step(true, cx),
+            Command::Previous => self.step(false, cx),
+            Command::Toggle => {
+                let view = if self.view == View::Code { self.settings.diff } else { View::Code };
+                self.set_view(view, cx);
+            }
+            Command::Viewed => {
+                let Some(project) = self.current() else { return };
+                let Some(path) = project.shown.file.clone() else { return };
+                let viewed = project.viewed(&path) == crate::core::review::Viewed::Yes;
+                self.set_viewed(&path, !viewed, cx);
+            }
+            Command::Follow => self.toggle_follow(cx),
+            Command::Wrap => self.change_settings(cx, |settings| settings.wrap = !settings.wrap),
+            Command::Bookmark => self.toggle_mark(cx),
+            // The first press goes to the tree, and only the second one hides it.
+            Command::Project if self.side == Some(Side::Project) && !self.tree_focus.is_focused(window) => {
+                window.focus(&self.tree_focus, cx);
+                cx.notify();
+            }
+            Command::Project => {
+                self.show_side(flip(Side::Project, self.side), cx);
+                let next = if self.side.is_some() { &self.tree_focus } else { &self.focus };
+                window.focus(next, cx);
+            }
+            Command::Changes => self.show_side(flip(Side::Changes, self.side), cx),
+            Command::Bookmarks => self.show_side(flip(Side::Bookmarks, self.side), cx),
+            Command::NextTab => {
+                let Some(project) = self.current() else { return };
+                let tabs = &project.shown.tabs;
+                let at = tabs.iter().position(|tab| Some(&tab.path) == project.shown.file.as_ref());
+                let next = at.map_or(0, |at| (at + 1) % tabs.len());
+                if let Some(path) = tabs.get(next).map(|tab| tab.path.clone()) {
+                    self.pick(&path, None, cx);
+                }
+            }
+            Command::CloseTab => {
+                if let Some(path) = self.current().and_then(|project| project.shown.file.clone()) {
+                    self.close_tab(&path, cx);
+                }
+            }
+            Command::Settings => {
+                self.settings_open = !self.settings_open;
+                self.recording = None;
+                cx.notify();
+            }
+            Command::Git
+            | Command::Structure
+            | Command::Problems
+            | Command::Terminal
+            | Command::Definition => {}
+        }
+    }
+
+    pub fn toggle_follow(&mut self, cx: &mut Context<Self>) {
+        self.follow = !self.follow;
+        cx.notify();
+    }
+
+    pub fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let options = PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Open project".into()),
+        };
+        let paths = cx.prompt_for_paths(options);
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = paths.await;
+            this.update_in(cx, |this, window, cx| match chosen {
+                Ok(Ok(Some(paths))) => paths.iter().for_each(|path| this.add_project(path, window, cx)),
+                Ok(Err(error)) => this.fail(format!("The folder dialog did not open: {error:#}"), cx),
+                _ => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.popup = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.shift = None;
+        if event.keystroke.key == "escape" && self.popup.is_some() {
+            self.close_popup(window, cx);
+        }
+    }
+
+    fn modifiers(&mut self, event: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.modifiers == Modifiers::shift() {
+            let twice = self.shift.take().is_some_and(|time| time.elapsed() < DOUBLE);
+            if !twice {
+                self.shift = Some(Instant::now());
+            } else if let Some(command) = self.recording.take() {
+                self.change_settings(cx, |settings| settings.keys.set(command, DOUBLE_SHIFT));
+            } else if let Some((command, ..)) =
+                COMMANDS.iter().find(|it| self.settings.keys.key(it.0) == DOUBLE_SHIFT)
+            {
+                self.run(*command, window, cx);
+            }
+        } else if event.modifiers.modified() {
+            self.shift = None;
+        }
+    }
+
+    /// Does something to this window from inside a plain click handler.
+    fn press(
+        cx: &Context<Self>,
+        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> kit::Press {
+        let this = cx.weak_entity();
+        Rc::new(move |window, cx| {
+            this.update(cx, |this, cx| act(this, window, cx)).ok();
+        })
+    }
+
+    fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let project = self.current();
+        let agent = project.and_then(|project| project.agent);
+        let live = match (self.follow, agent) {
+            (false, _) => "Live".to_string(),
+            (true, Some(agent)) => format!("Following {agent}"),
+            (true, None) => "Following, no agent is working here".into(),
+        };
+        let item = || div().flex().flex_none().items_center().gap(px(6.));
+        let git = project.filter(|project| project.has_git());
+        let keys = &self.settings.keys;
+        let keymap = match keys.keymap {
+            Keymap::JetBrains => "JetBrains keys",
+            Keymap::VsCode => "VS Code keys",
+            Keymap::Custom => "Custom keys",
+        };
+        let first = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(18.))
+            .h(px(28.))
+            .px(px(14.))
+            .bg(t.chrome)
+            .border_t_1()
+            .border_color(t.border)
+            .text_size(px(12.))
+            .text_color(t.muted)
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .children(project.map(|_| {
+                item().child(kit::dot(7., if self.follow { t.accent } else { t.added })).child(live)
+            }))
+            .when(window.has_pending_keystrokes(), |it| {
+                it.child(item().child(format!("{first} pressed, waiting for the next key")))
+            })
+            .child(div().flex_1())
+            .children(git.map(|project| item().child(format!("Branch: {}", project.listing.scan.head))))
+            .children(
+                git.map(|project| {
+                    item().child(format!("Compared with: {}", base_name(project.listing.base)))
+                }),
+            )
+            .child(item().child(keymap))
+    }
+}
+
+pub fn base_name(base: crate::core::git::Base) -> &'static str {
+    use crate::core::git::Base;
+    match base {
+        Base::Commit => "last commit",
+        Base::Main => "main branch",
+        Base::Agent => "start of agent's work",
+    }
+}
+
+/// `2 min ago`.
+pub fn ago(time: SystemTime) -> String {
+    let seconds = time.elapsed().unwrap_or_default().as_secs();
+    let (count, unit) = match seconds {
+        0..60 => return "just now".into(),
+        60..3_600 => (seconds / 60, "min"),
+        3_600..86_400 => (seconds / 3_600, "h"),
+        86_400..172_800 => return "yesterday".into(),
+        172_800..2_592_000 => (seconds / 86_400, "days"),
+        2_592_000..5_184_000 => return "last month".into(),
+        5_184_000..31_536_000 => (seconds / 2_592_000, "months"),
+        31_536_000..63_072_000 => return "last year".into(),
+        _ => (seconds / 31_536_000, "years"),
+    };
+    format!("{count} {unit} ago")
+}
+
+pub fn counted(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+fn rect(bounds: Bounds<Pixels>) -> [f32; 4] {
+    [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height].map(f32::from)
+}
+
+impl Focusable for Khana {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Khana {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let own_frame =
+            matches!(window.window_decorations(), Decorations::Client { .. }) && !cfg!(target_os = "macos");
+        let title = self.workspace.open.as_ref().map_or("Khana".into(), |root| self.workspace.label(root));
+        window.set_window_title(&title);
+        div()
+            .id("khana")
+            .key_context("Khana")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, run: &Run, window, cx| this.run(run.0, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.open_folder(window, cx)))
+            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(|_: &Zoom, window, _| window.zoom_window())
+            .on_key_down(cx.listener(Self::key))
+            .on_modifiers_changed(cx.listener(Self::modifiers))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.shift = None))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                paths.paths().iter().for_each(|path| this.add_project(path, window, cx));
+            }))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(t.bg)
+            .text_color(t.text)
+            .font_family(UI_FONT)
+            .text_size(px(13.))
+            .child(self.header(window, cx))
+            .children(self.group_row(cx))
+            .child(
+                div().flex_1().min_h_0().flex().child(self.rail(cx)).child(
+                    div().flex_1().min_w_0().flex().flex_col().child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .children(self.side_panel(window, cx))
+                            .child(self.main_area(window, cx))
+                            .children(self.settings_panel(window, cx)),
+                    ),
+                ),
+            )
+            .child(self.status_bar(window, cx))
+            .child(self.notices(cx))
+            .children(self.popup_view(window, cx))
+            .when(own_frame, |it| it.border_1().border_color(t.border).child(header::resize_borders()))
+    }
+}
+
+/// A key binding from text. `secondary` is Cmd on a Mac and Ctrl on Linux.
+fn bind(keys: &str, action: impl Action, context: Option<&str>, cx: &App) -> Option<KeyBinding> {
+    let context = context.and_then(|context| KeyBindingContextPredicate::parse(context).ok());
+    KeyBinding::load(keys, Box::new(action), context.map(Rc::new), false, None, cx)
+        .inspect_err(|error| eprintln!("khana: {error}"))
+        .ok()
+}
+
+/// The keys every text field knows.
+pub fn bind_edit_keys(cx: &mut App) {
+    use editor::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+    let keys = [
+        bind("secondary-z", Undo, None, cx),
+        bind("secondary-shift-z", Redo, None, cx),
+        bind("secondary-x", Cut, None, cx),
+        bind("secondary-c", Copy, None, cx),
+        bind("secondary-v", Paste, None, cx),
+        bind("secondary-a", SelectAll, None, cx),
+    ];
+    cx.bind_keys(keys.into_iter().flatten());
+}
+
+fn bind_keys(keys: &Keys, cx: &mut App) {
+    cx.clear_key_bindings();
+    bind_edit_keys(cx);
+    let quiet = Some("!Terminal && !Editor");
+    let mut all = vec![
+        bind("secondary-q", Quit, None, cx),
+        bind("secondary-o", OpenFolder, Some("!Terminal"), cx),
+        bind("tab", FocusNext, quiet, cx),
+        bind("shift-tab", FocusPrevious, quiet, cx),
+    ];
+    if cfg!(target_os = "macos") {
+        all.push(bind("cmd-m", Minimize, None, cx));
+    }
+    for (command, ..) in COMMANDS {
+        let key = keys.key(*command);
+        if key.is_empty() || key == DOUBLE_SHIFT {
+            continue;
+        }
+        let context = match command {
+            Command::Next | Command::Previous | Command::Toggle | Command::Viewed => quiet,
+            Command::Follow | Command::Wrap | Command::Bookmark | Command::NextTab => quiet,
+            // A shell uses many of these keys itself, but there has to be a way out of it.
+            Command::Terminal | Command::Project | Command::Changes => None,
+            _ => Some("!Terminal"),
+        };
+        all.push(bind(key, Run(*command), context, cx));
+    }
+    if !keys.jetbrains() {
+        // `Ctrl+Tab` goes to the last used tab in VS Code. These two go to the next one, as here.
+        let next = if cfg!(target_os = "macos") { "cmd-shift-]" } else { "ctrl-pagedown" };
+        all.push(bind(next, Run(Command::NextTab), quiet, cx));
+    }
+    cx.bind_keys(all.into_iter().flatten());
+}
+
+fn menus() -> Vec<Menu> {
+    use editor::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+    vec![
+        Menu::new("Khana").items([
+            MenuItem::action("Settings…", Run(Command::Settings)),
+            MenuItem::separator(),
+            MenuItem::action("Quit Khana", Quit),
+        ]),
+        Menu::new("File").items([
+            MenuItem::action("Open Project…", OpenFolder),
+            MenuItem::action("Go to File…", Run(Command::Files)),
+            MenuItem::action("Close File Tab", Run(Command::CloseTab)),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        ]),
+        Menu::new("Review").items([
+            MenuItem::action("Next Change", Run(Command::Next)),
+            MenuItem::action("Previous Change", Run(Command::Previous)),
+            MenuItem::action("Mark File as Viewed", Run(Command::Viewed)),
+            MenuItem::action("Follow the Agent", Run(Command::Follow)),
+        ]),
+        Menu::new("Window").items([MenuItem::action("Minimize", Minimize), MenuItem::action("Zoom", Zoom)]),
+    ]
+}
+
+/// Fonts and colours every window needs.
+pub fn prepare(cx: &mut App) {
+    let fonts: [&'static [u8]; 5] = [
+        include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
+        include_bytes!("../../assets/fonts/Inter-Medium.ttf"),
+        include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
+        include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf"),
+        include_bytes!("../../assets/fonts/JetBrainsMono-Medium.ttf"),
+    ];
+    if let Err(error) = cx.text_system().add_fonts(fonts.map(Into::into).into()) {
+        eprintln!("khana: the fonts did not load: {error:#}");
+    }
+    cx.set_global(Look(ThemeId::default()));
+}
+
+/// Opens the window, with the project folders given on the command line.
+pub fn launch(paths: Vec<PathBuf>, cx: &mut App) {
+    prepare(cx);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.set_menus(menus());
+    cx.on_window_closed(|cx, _| {
+        if cx.windows().is_empty() {
+            cx.quit();
+        }
+    })
+    .detach();
+    let data = store::folder();
+    let bounds = match store::load::<Session>(&data.join("session.json")).window {
+        Some([x, y, width, height]) => Bounds::new(point(px(x), px(y)), size(px(width), px(height))),
+        None => Bounds::centered(None, size(px(1440.), px(900.)), cx),
+    };
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Khana".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(13.), px(23.))),
+        }),
+        app_owns_titlebar_drag: true,
+        window_min_size: Some(size(px(960.), px(640.))),
+        app_id: Some("khana".into()),
+        window_decorations: Some(WindowDecorations::Client),
+        ..Default::default()
+    };
+    cx.open_window(options, move |window, cx| {
+        window.on_window_should_close(cx, |_, _| true);
+        cx.new(|cx| {
+            let mut khana = Khana::new(data, true, window, cx);
+            for path in &paths {
+                khana.add_project(path, window, cx);
+            }
+            khana
+        })
+    })
+    .detach_and_log_err(cx);
+    cx.activate(true);
+}

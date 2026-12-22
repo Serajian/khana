@@ -131,10 +131,15 @@ impl Repo {
         };
         // Every edit leaves an object behind. Without a snapshot to keep, a
         // new session starts clean.
-        if !repo.snapshot_file().exists() {
+        if !repo.has_snapshots() {
             repo.clear_private()?;
         }
         Ok(Some(repo))
+    }
+
+    /// Whether snapshots of an earlier session are still there.
+    pub fn has_snapshots(&self) -> bool {
+        self.snapshot_file().exists()
     }
 
     pub fn root(&self) -> &Path {

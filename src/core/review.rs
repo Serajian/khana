@@ -166,7 +166,8 @@ impl Review {
         Ok(())
     }
 
-    pub fn can_restore(&self) -> bool {
+    #[cfg(test)]
+    fn can_restore(&self) -> bool {
         !self.steps.is_empty()
     }
 
@@ -294,7 +295,7 @@ impl Review {
 }
 
 /// Reads a file. `None` means there is none.
-fn read(path: &Path) -> Result<Option<Vec<u8>>> {
+pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => Ok(Some(fs::read(path)?)),
         Ok(_) => bail!("{} is not a file any more", path.display()),
@@ -306,7 +307,7 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>> {
 }
 
 /// Writes in place, so the file keeps its permissions.
-fn write(path: &Path, text: Option<&[u8]>) -> Result<()> {
+pub(super) fn write(path: &Path, text: Option<&[u8]>) -> Result<()> {
     match text {
         Some(text) => {
             if let Some(folder) = path.parent() {
