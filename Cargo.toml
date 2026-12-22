@@ -1,6 +1,6 @@
 [package]
 name = "khana"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 description = "A light desktop app for reading and reviewing the code that coding agents write"
