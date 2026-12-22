@@ -11,7 +11,7 @@ use gpui::{
     UnderlineStyle, Window, actions, div, fill, font, point, prelude::*, px, relative, size,
 };
 
-use super::kit::{CODE_LINE, CODE_SIZE, UI_FONT, code_font, theme};
+use super::kit::{CODE_LINE, CODE_SIZE, UI_FONT, code_font, theme, zoom};
 use crate::core::buffer::{Buffer, Move, Shown};
 
 actions!(edit, [Undo, Redo, Cut, Copy, Paste, SelectAll]);
@@ -123,7 +123,7 @@ impl Editor {
     }
 
     fn line_height(&self) -> Pixels {
-        if self.file { px(CODE_LINE) } else { (self.font_size * 1.4).round() }
+        (self.font_size * if self.file { CODE_LINE / CODE_SIZE } else { 1.4 }).round()
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -476,9 +476,15 @@ impl Element for Lines {
         window: &mut Window,
         cx: &mut App,
     ) -> Frame {
-        let t = theme(cx);
+        let (t, zoom) = (theme(cx), zoom(cx));
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         self.0.update(cx, |editor, _| {
+            if editor.file {
+                let before = editor.line_height();
+                editor.font_size = px(CODE_SIZE * zoom);
+                // The same line stays at the top.
+                editor.scroll.y *= editor.line_height() / before;
+            }
             let font = match (editor.file, editor.strong) {
                 (true, _) => code_font(),
                 (false, true) => font(UI_FONT).bold(),
@@ -613,7 +619,7 @@ impl Element for Lines {
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase.bubble() && hitbox.should_handle_scroll(window) && editor.read(cx).file {
                 editor.update(cx, |editor, cx| {
-                    editor.scroll -= event.delta.pixel_delta(px(CODE_LINE));
+                    editor.scroll -= event.delta.pixel_delta(editor.line_height());
                     cx.notify();
                 });
             }
@@ -631,7 +637,7 @@ mod tests {
 
     fn open(cx: &mut TestAppContext, file: Option<&str>) -> (Entity<Editor>, VisualTestContext) {
         cx.update(|cx| {
-            cx.set_global(Look(ThemeId::Khana));
+            cx.set_global(Look { theme: ThemeId::Khana, text: CODE_SIZE });
             crate::ui::bind_edit_keys(cx);
         });
         let window = cx.add_window(|window, cx| match file {
@@ -684,6 +690,21 @@ mod tests {
         cx.simulate_click(at + point(px(900.), height * 2.), Modifiers::none());
         cx.simulate_input("!");
         assert_eq!(editor.read_with(&cx, |it, _| it.text().to_string()), "\ta\n\tb\ncd!\n");
+    }
+
+    #[gpui::test]
+    fn a_file_is_edited_in_the_size_it_is_read_in(cx: &mut TestAppContext) {
+        let (editor, mut cx) = open(cx, Some("one\ntwo\n"));
+        let look =
+            |cx: &VisualTestContext| editor.read_with(cx, |it, _| (it.line_height(), it.drawn[0].2.width()));
+        cx.run_until_parked();
+        let (height, width) = look(&cx);
+        cx.update(|window, cx| {
+            cx.set_global(Look { theme: ThemeId::Khana, text: CODE_SIZE * 2. });
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert_eq!(look(&cx), (height * 2., width * 2.));
     }
 
     #[gpui::test]

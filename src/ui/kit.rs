@@ -13,16 +13,25 @@ use crate::theme::{Theme, ThemeId};
 
 pub const UI_FONT: &str = "Inter";
 pub const CODE_FONT: &str = "JetBrains Mono";
+/// Code at its usual size, and the height of a line of it.
 pub const CODE_SIZE: f32 = 13.5;
 pub const CODE_LINE: f32 = 22.;
 
-/// The theme in use. Every part of the window reads it from here.
-pub struct Look(pub ThemeId);
+/// The theme and the size of code in use. Every part of the window reads them from here.
+pub struct Look {
+    pub theme: ThemeId,
+    pub text: f32,
+}
 
 impl Global for Look {}
 
 pub fn theme(cx: &App) -> &'static Theme {
-    cx.global::<Look>().0.theme()
+    cx.global::<Look>().theme.theme()
+}
+
+/// How much larger than usual the user wants to read code.
+pub fn zoom(cx: &App) -> f32 {
+    cx.global::<Look>().text / CODE_SIZE
 }
 
 /// The code font without ligatures: `!=` keeps two letters, as it is in the file.

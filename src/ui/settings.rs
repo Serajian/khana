@@ -6,7 +6,7 @@ use gpui::{ClickEvent, Context, IntoElement, Keystroke, Window, div, prelude::*,
 use super::code::View;
 use super::kit::{checkbox, heading, icon_button, link, ring, segments, select, tap, theme};
 use super::menu::{Item, item};
-use super::{Khana, Settings};
+use super::{Khana, Settings, TEXT_SIZES};
 use crate::core::update::VERSION;
 use crate::icons::Icon;
 use crate::keymap::{COMMANDS, Command, Keymap};
@@ -22,6 +22,30 @@ pub fn written(press: &Keystroke) -> Option<String> {
     }
     let names = [(m.platform, "cmd-"), (m.control, "ctrl-"), (m.alt, "alt-"), (m.shift, "shift-")];
     Some(names.iter().filter(|it| it.0).map(|it| it.1).collect::<String>() + &press.key)
+}
+
+/// A setting with a few values to choose from.
+fn choice<T: Copy + PartialEq + 'static>(
+    label: &'static str,
+    now: T,
+    all: &'static [T],
+    name: fn(T) -> String,
+    set: fn(&mut Settings, T),
+    cx: &Context<Khana>,
+) -> impl IntoElement + use<T> {
+    let button = select(label, label, name(now), theme(cx)).w(px(86.)).on_click(cx.listener(
+        move |this, event: &ClickEvent, window, cx| {
+            let choice = |value: &T| {
+                let value = *value;
+                let act = move |this: &mut Khana, _: &mut Window, cx: &mut Context<Khana>| {
+                    this.change_settings(cx, |settings| set(settings, value));
+                };
+                Item { on: value == now, ..item(name(value), act) }
+            };
+            this.open_menu(event.position(), all.iter().map(choice).collect(), window, cx);
+        },
+    ));
+    div().flex().items_center().justify_between().gap(px(10.)).min_h(px(40.)).child(label).child(button)
 }
 
 impl Khana {
@@ -139,32 +163,22 @@ impl Khana {
                         )
                     }),
             );
-        let after = now.done_after;
-        let quiet = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(10.))
-            .min_h(px(40.))
-            .child("Agent is done after no edits for")
-            .child(
-                select("done-after", "Agent is done after no edits for", format!("{after} s"), t)
-                    .w(px(76.))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        let choice = |seconds: u64| Item {
-                            on: seconds == after,
-                            ..item(format!("{seconds} s"), move |this, _, cx| {
-                                this.change_settings(cx, |settings| settings.done_after = seconds);
-                            })
-                        };
-                        this.open_menu(
-                            event.position(),
-                            [5, 10, 20, 30, 60, 120].map(choice).into(),
-                            window,
-                            cx,
-                        );
-                    })),
-            );
+        let text_size = choice(
+            "Text size",
+            now.text_size,
+            TEXT_SIZES,
+            |size| format!("{size} px"),
+            |settings, size| settings.text_size = size,
+            cx,
+        );
+        let quiet = choice(
+            "Agent is done after no edits for",
+            now.done_after,
+            &[5, 10, 20, 30, 60, 120],
+            |seconds| format!("{seconds} s"),
+            |settings, seconds| settings.done_after = seconds,
+            cx,
+        );
 
         let keys = &now.keys;
         let custom = keys.keymap == Keymap::Custom;
@@ -309,7 +323,14 @@ impl Khana {
                         .child(heading("Default diff view", t))
                         .child(segments("diff", 34., true, diffs, t)),
                 )
-                .child(section().gap(px(2.)).child(heading("Review", t)).children(toggles).child(quiet))
+                .child(
+                    section()
+                        .gap(px(2.))
+                        .child(heading("Review", t))
+                        .child(text_size)
+                        .children(toggles)
+                        .child(quiet),
+                )
                 .child(updates)
                 .child(
                     section()

@@ -28,6 +28,8 @@ pub enum Command {
     Viewed,
     Follow,
     Wrap,
+    Larger,
+    Smaller,
     Bookmark,
     Project,
     Changes,
@@ -61,6 +63,8 @@ pub const COMMANDS: &[(Command, &str, [&str; 4])] = &[
     (Command::Viewed, "Mark file as viewed", ["alt-v", "alt-v", "alt-v", "alt-v"]),
     (Command::Follow, "Follow the agent", ["alt-f", "alt-f", "alt-f", "alt-f"]),
     (Command::Wrap, "Wrap long lines", ["", "", "alt-z", "alt-z"]),
+    (Command::Larger, "Larger text", ["cmd-=", "ctrl-=", "cmd-=", "ctrl-="]),
+    (Command::Smaller, "Smaller text", ["cmd--", "ctrl--", "cmd--", "ctrl--"]),
     (Command::Bookmark, "Bookmark this change", ["f3", "f11", "", ""]),
     (Command::Project, "Project", ["cmd-1", "alt-1", "cmd-shift-e", "ctrl-shift-e"]),
     (Command::Changes, "Changes", ["cmd-0", "alt-0", "ctrl-shift-g", "ctrl-shift-g"]),
@@ -105,7 +109,10 @@ impl Keys {
             return key;
         }
         let column = if self.jetbrains() { 0 } else { 2 } + if mac { 0 } else { 1 };
-        COMMANDS.iter().find(|it| it.0 == command).map_or("", |it| it.2[column])
+        let key = COMMANDS.iter().find(|it| it.0 == command).map_or("", |it| it.2[column]);
+        // The user's own keys come first, also before those of a command that is new in this version.
+        let taken = self.keymap == Keymap::Custom && self.mine.values().any(|it| it == key);
+        if taken { "" } else { key }
     }
 
     /// Gives a command its own key and takes that key from any other command.
@@ -231,6 +238,15 @@ mod tests {
         assert_eq!((keys.key(Command::Viewed), keys.key(Command::Next)), (taken.as_str(), ""));
         keys.set(Command::Next, &taken);
         assert_eq!((keys.key(Command::Viewed), keys.key(Command::Next)), ("", taken.as_str()));
+    }
+
+    #[test]
+    fn a_new_command_leaves_the_key_the_user_gave_to_another_one() {
+        // Written by a Khana that did not know `Larger` yet.
+        let mine = BTreeMap::from([(Command::Viewed, "cmd-=".to_string())]);
+        let keys = Keys { keymap: Keymap::Custom, base: Keymap::JetBrains, mine };
+        assert_eq!((keys.key_on(Command::Viewed, true), keys.key_on(Command::Larger, true)), ("cmd-=", ""));
+        assert_eq!(keys.key_on(Command::Smaller, true), "cmd--");
     }
 
     #[test]

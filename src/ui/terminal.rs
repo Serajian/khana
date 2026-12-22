@@ -23,7 +23,7 @@ use gpui::{
 };
 
 use super::editor::{Copy, Paste};
-use super::kit::{code_font, theme};
+use super::kit::{code_font, theme, zoom};
 use crate::core::pty::{Cells, Session};
 use crate::theme::Theme;
 
@@ -177,9 +177,10 @@ impl Terminal {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        self.scrolled += event.delta.pixel_delta(px(LINE)).y;
-        let lines = (self.scrolled / px(LINE)).trunc();
-        self.scrolled -= px(LINE) * lines;
+        let height = self.cell.height;
+        self.scrolled += event.delta.pixel_delta(height).y;
+        let lines = (self.scrolled / height).trunc();
+        self.scrolled -= height * lines;
         if lines == 0. {
             return;
         }
@@ -205,19 +206,20 @@ impl Terminal {
         self.session.term.lock().selection_to_string().filter(|text| !text.is_empty())
     }
 
-    fn prepare(&mut self, bounds: Bounds<Pixels>, t: &Theme, window: &mut Window) -> Frame {
+    fn prepare(&mut self, bounds: Bounds<Pixels>, zoom: f32, t: &Theme, window: &mut Window) -> Frame {
+        let (text_size, height) = (px(SIZE * zoom), px((LINE * zoom).round()));
         let text_system = window.text_system().clone();
         let font_id = text_system.resolve_font(&code_font());
-        let width = text_system.ch_advance(font_id, px(SIZE)).unwrap_or(px(8.));
-        self.cell = size(width, px(LINE));
+        let width = text_system.ch_advance(font_id, text_size).unwrap_or(px(8.));
+        self.cell = size(width, height);
         self.origin = bounds.origin + PAD;
         let room = bounds.size - size(PAD.x * 2., PAD.y * 2.);
         self.session.resize(Cells {
             columns: ((room.width / width) as usize).max(2),
-            lines: ((room.height / px(LINE)) as usize).max(1),
+            lines: ((room.height / height) as usize).max(1),
         });
         let place =
-            |line: usize, column: usize| self.origin + point(width * column as f32, px(LINE) * line as f32);
+            |line: usize, column: usize| self.origin + point(width * column as f32, height * line as f32);
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let mut frame = Frame { hitbox, under: Vec::new(), texts: Vec::new(), cursor: None };
         let focused = self.focus.is_focused(window);
@@ -247,7 +249,7 @@ impl Terminal {
                 ink = blend(ink, back.unwrap_or(t.bg), 0.65);
             }
             let selected = content.selection.is_some_and(|range| range.contains(cell.point));
-            let area = Bounds::new(place(line, column), size(width * if wide { 2. } else { 1. }, px(LINE)));
+            let area = Bounds::new(place(line, column), size(width * if wide { 2. } else { 1. }, height));
             if let Some(back) = back {
                 frame.under.push(fill(area, back));
             }
@@ -272,7 +274,7 @@ impl Terminal {
                 .then(|| StrikethroughStyle { thickness: px(1.), ..Default::default() });
             let letter = if flags.contains(Flags::HIDDEN) || cell.c < ' ' { ' ' } else { cell.c };
             if piece.line != line || piece.column + piece.count != column || wide {
-                frame.texts.extend(std::mem::take(&mut piece).shape(width, place, window));
+                frame.texts.extend(std::mem::take(&mut piece).shape(text_size, width, place, window));
                 (piece.line, piece.column) = (line, column);
             }
             let start = piece.text.len();
@@ -293,10 +295,10 @@ impl Terminal {
                 None => piece.runs.push(run),
             }
             if wide {
-                frame.texts.extend(std::mem::take(&mut piece).shape(width, place, window));
+                frame.texts.extend(std::mem::take(&mut piece).shape(text_size, width, place, window));
             }
         }
-        frame.texts.extend(piece.shape(width, place, window));
+        frame.texts.extend(piece.shape(text_size, width, place, window));
         let line = cursor.point.line.0 + offset;
         if cursor.shape != CursorShape::Hidden && line >= 0 {
             let area = Bounds::new(place(line as usize, cursor.point.column.0), self.cell);
@@ -304,10 +306,10 @@ impl Terminal {
             match cursor.shape {
                 _ if !focused => frame.under.push(outline(area, t.muted, BorderStyle::Solid)),
                 CursorShape::Beam => {
-                    frame.under.push(fill(Bounds::new(area.origin, size(px(2.), px(LINE))), t.accent));
+                    frame.under.push(fill(Bounds::new(area.origin, size(px(2.), height)), t.accent));
                 }
                 CursorShape::Underline => {
-                    let low = area.origin + point(px(0.), px(LINE - 2.));
+                    let low = area.origin + point(px(0.), height - px(2.));
                     frame.under.push(fill(Bounds::new(low, size(width, px(2.))), t.accent));
                 }
                 _ => frame.under.push(fill(area, t.accent)),
@@ -322,7 +324,7 @@ impl Terminal {
                     strikethrough: None,
                 };
                 let text: SharedString = self.marked.clone().into();
-                frame.texts.push((text_system.shape_line(text, px(SIZE), &[run], None), area.origin));
+                frame.texts.push((text_system.shape_line(text, text_size, &[run], None), area.origin));
             }
         }
         frame
@@ -348,6 +350,7 @@ impl Default for Piece {
 impl Piece {
     fn shape(
         self,
+        text_size: Pixels,
         width: Pixels,
         place: impl Fn(usize, usize) -> Point<Pixels>,
         window: &Window,
@@ -358,7 +361,7 @@ impl Piece {
         }
         let one = self.count == self.text.chars().count();
         let line =
-            window.text_system().shape_line(self.text.into(), px(SIZE), &self.runs, one.then_some(width));
+            window.text_system().shape_line(self.text.into(), text_size, &self.runs, one.then_some(width));
         Some((line, place(self.line, self.column)))
     }
 }
@@ -640,8 +643,8 @@ impl Element for Screen {
         window: &mut Window,
         cx: &mut App,
     ) -> Frame {
-        let t = theme(cx);
-        self.0.update(cx, |terminal, _| terminal.prepare(bounds, t, window))
+        let (t, zoom) = (theme(cx), zoom(cx));
+        self.0.update(cx, |terminal, _| terminal.prepare(bounds, zoom, t, window))
     }
 
     fn paint(
@@ -656,14 +659,15 @@ impl Element for Screen {
     ) {
         let terminal = self.0.clone();
         let focus = terminal.read(cx).focus.clone();
+        let height = terminal.read(cx).cell.height;
         window.handle_input(&focus, ElementInputHandler::new(bounds, terminal.clone()), cx);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for quad in frame.under.drain(..) {
                 window.paint_quad(quad);
             }
             for (text, at) in &frame.texts {
-                let _ = text.paint_background(*at, px(LINE), TextAlign::Left, None, window, cx);
-                let _ = text.paint(*at, px(LINE), TextAlign::Left, None, window, cx);
+                let _ = text.paint_background(*at, height, TextAlign::Left, None, window, cx);
+                let _ = text.paint(*at, height, TextAlign::Left, None, window, cx);
             }
         });
         window.set_cursor_style(CursorStyle::IBeam, &frame.hitbox);

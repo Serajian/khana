@@ -5,7 +5,7 @@ use gpui::{ClickEvent, Context, IntoElement, MouseButton, Window, div, prelude::
 
 use super::code::View;
 use super::header::with_key;
-use super::kit::{button, checkbox, icon_button, line, link, primary, segments, tap, theme, tip};
+use super::kit::{button, checkbox, icon_button, line, link, primary, segments, tap, theme, tip, zoom};
 use super::side::{file_name, status_color, status_letter};
 use super::{Command, Khana, Side, base_name};
 use crate::core::document::Body;
@@ -297,7 +297,9 @@ impl Khana {
         let t = theme(cx);
         let area = div().flex_1().min_h_0().flex().flex_col();
         if let Some(editing) = self.editing_here() {
-            return area.child(div().flex_1().min_h_0().pt(px(8.)).pl(px(84.)).child(editing.editor.clone()));
+            // Where the text of the code view begins.
+            let left = px(40. + 44. * zoom(cx));
+            return area.child(div().flex_1().min_h_0().pt(px(8.)).pl(left).child(editing.editor.clone()));
         }
         let Some(project) = self.current() else { return area };
         let Some(document) = project.front_document() else {

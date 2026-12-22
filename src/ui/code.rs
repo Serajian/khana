@@ -17,7 +17,7 @@ use gpui::{
 use serde::{Deserialize, Serialize};
 
 use super::editor::{Copy, SelectAll};
-use super::kit::{CODE_LINE, CODE_SIZE, UI_FONT, code_font, theme, tip};
+use super::kit::{CODE_LINE, CODE_SIZE, UI_FONT, code_font, theme, tip, zoom};
 use crate::core::buffer::{Buffer, Shown};
 use crate::core::diff::{self, Item, Mark, Pair, Row};
 use crate::core::document::Document;
@@ -142,6 +142,8 @@ pub struct CodeView {
     drag: Option<Drag>,
     drawn: Vec<Drawn>,
     bounds: Bounds<Pixels>,
+    /// How much larger than usual the text is.
+    zoom: f32,
 }
 
 impl EventEmitter<CodeEvent> for CodeView {}
@@ -178,6 +180,7 @@ impl CodeView {
             drag: None,
             drawn: Vec::new(),
             bounds: Bounds::default(),
+            zoom: 1.,
         }
     }
 
@@ -296,11 +299,20 @@ impl CodeView {
         Some((row, text))
     }
 
+    /// The height of a line.
+    fn line_height(&self) -> Pixels {
+        px((CODE_LINE * self.zoom).round())
+    }
+
+    fn zoomed(&self, width: f32) -> Pixels {
+        px(width * self.zoom)
+    }
+
     fn gutter(&self, ch: Pixels) -> Pixels {
         let lines = self.document.as_ref().map_or(0, |it| it.old.lines.len().max(it.new.lines.len()));
         let digits = lines.max(1).ilog10() + 1;
         let mark = if self.view == View::Split { 0. } else { MARK_WIDTH };
-        (ch * digits as f32).ceil().max(px(40.)) + px(mark + 10. + SIGN_WIDTH)
+        (ch * digits as f32).ceil().max(px(40.)) + self.zoomed(mark + 10. + SIGN_WIDTH)
     }
 
     fn lay_out(&mut self, width: Pixels, ch: Pixels, window: &mut Window) {
@@ -320,12 +332,12 @@ impl CodeView {
                 let Some((_, text)) = self.side(pane, visual) else { continue };
                 widest = widest.max(text.len().min(LONGEST) + text.matches('\t').count() * 3);
                 if self.wrap && (text.len() > columns || text.contains('\t')) {
-                    pieces = pieces.max(breaks(&shown(text).0, width, window).len() + 1);
+                    pieces = pieces.max(breaks(&shown(text).0, self.zoom, width, window).len() + 1);
                 }
             }
             top += match self.visuals[visual] {
                 Visual::Fold { .. } => FOLD_LINE,
-                Visual::Line { .. } => CODE_LINE * pieces as f32,
+                Visual::Line { .. } => f32::from(self.line_height()) * pieces as f32,
             };
             self.tops.push(top);
         }
@@ -355,19 +367,25 @@ impl CodeView {
         })
     }
 
-    fn prepare(&mut self, bounds: Bounds<Pixels>, t: &Theme, window: &mut Window) -> Frame {
+    fn prepare(&mut self, bounds: Bounds<Pixels>, zoom: f32, t: &Theme, window: &mut Window) -> Frame {
+        let resized = std::mem::replace(&mut self.zoom, zoom) != zoom;
+        let text_size = self.zoomed(CODE_SIZE);
+        let line_height = self.line_height();
         let text_system = window.text_system().clone();
         let font_id = text_system.resolve_font(&code_font());
-        let ch = text_system.ch_advance(font_id, px(CODE_SIZE)).unwrap_or(px(8.1));
+        let ch = text_system.ch_advance(font_id, text_size).unwrap_or(px(8.1));
         self.bounds = bounds;
         let pane_width = bounds.size.width / self.panes() as f32;
         let gutter = self.gutter(ch);
         let text_width = (pane_width - gutter).max(ch);
         let wrap_width = (text_width - px(16.)).max(ch);
-        if self.wrapped_for.is_none() || (self.wrap && self.wrapped_for != Some(wrap_width)) {
-            // Text that is wrapped again moves, so stay at the same row.
+        if self.wrapped_for.is_none() || resized || (self.wrap && self.wrapped_for != Some(wrap_width)) {
+            // Text that is laid out again moves, so stay at the same row.
             let place = if self.wrapped_for.is_some() { self.want_place() } else { None };
             self.want = self.want.or(place);
+            if resized {
+                self.widest = px(0.);
+            }
             self.lay_out(wrap_width, ch, window);
         }
         if let Some(want) = self.want.take() {
@@ -400,7 +418,7 @@ impl CodeView {
         let start = self.scroll.y - px(EDGE);
         let first = self.tops.partition_point(|top| px(*top) <= start).saturating_sub(1);
         let label = |text: String, color: Hsla, ui: bool, window: &mut Window| {
-            let (font, size) = if ui { (font(UI_FONT), px(12.)) } else { (code_font(), px(CODE_SIZE)) };
+            let (font, size) = if ui { (font(UI_FONT), px(12.)) } else { (code_font(), text_size) };
             let run = TextRun {
                 len: text.len(),
                 font,
@@ -454,18 +472,19 @@ impl CodeView {
                 let number = if old_side || deleted { row.old } else { row.new };
                 if let Some(number) = number.filter(|_| !removed || old_side || deleted) {
                     let text = label((number + 1).to_string(), t.faint.into(), false, window);
-                    let x = left + gutter - px(SIGN_WIDTH + 10.) - text.width();
-                    frame.labels.push((text, point(x, top), px(CODE_LINE)));
+                    let x = left + gutter - self.zoomed(SIGN_WIDTH + 10.) - text.width();
+                    frame.labels.push((text, point(x, top), line_height));
                 }
                 if diff && row.mark != Mark::Same {
                     let (sign, color) = if removed { ("−", t.removed) } else { ("+", t.added) };
                     let text = label(sign.into(), color.into(), false, window);
-                    frame.labels.push((text, point(left + gutter - px(SIGN_WIDTH), top), px(CODE_LINE)));
+                    let x = left + gutter - self.zoomed(SIGN_WIDTH);
+                    frame.labels.push((text, point(x, top), line_height));
                 }
                 let marked = row.new.is_some_and(|line| self.marks.contains(&line));
                 if marked && self.view != View::Split && row.mark != Mark::Removed {
                     let text = label("◆".into(), t.accent.into(), false, window);
-                    frame.labels.push((text, point(left + px(5.), top), px(CODE_LINE)));
+                    frame.labels.push((text, point(left + px(5.), top), line_height));
                 }
 
                 let (shown, cut) = shown(text);
@@ -507,7 +526,7 @@ impl CodeView {
                 let mut cuts: Vec<usize> = looks.iter().map(|look| look.0).chain(edges).collect();
                 cuts.sort_unstable();
 
-                let mut parts = if self.wrap { breaks(&shown, wrap_width, window) } else { Vec::new() };
+                let mut parts = if self.wrap { breaks(&shown, zoom, wrap_width, window) } else { Vec::new() };
                 parts.push(shown.text.len());
                 let mut from = 0;
                 for (index, to) in parts.into_iter().enumerate() {
@@ -534,10 +553,10 @@ impl CodeView {
                         at = end;
                     }
                     let text = shown.text[from..to].to_string().into();
-                    let line = window.text_system().shape_line(text, px(CODE_SIZE), &runs, None);
+                    let line = window.text_system().shape_line(text, text_size, &runs, None);
                     self.widest = self.widest.max(line.width());
                     let x = frame.texts[pane].left() - self.scroll.x;
-                    let origin = point(x, top + px(CODE_LINE * index as f32));
+                    let origin = point(x, top + line_height * index as f32);
                     for (range, _, problem) in &wrong {
                         let range = range.start.max(from)..range.end.min(to);
                         if range.is_empty() {
@@ -546,7 +565,7 @@ impl CodeView {
                         let x = |at: usize| origin.x + line.x_for_index(at - from);
                         let area = Bounds::from_corners(
                             point(x(range.start), origin.y),
-                            point(x(range.end), origin.y + px(CODE_LINE)),
+                            point(x(range.end), origin.y + line_height),
                         );
                         self.wrong.push((area.intersect(&frame.texts[pane]), problem.message.clone().into()));
                     }
@@ -581,7 +600,7 @@ impl CodeView {
                 let more = if end == usize::MAX { px(6.) } else { px(0.) };
                 let mark = Bounds::from_corners(
                     point(x(start), drawn.origin.y),
-                    point(x(end.min(drawn.part.end)) + more, drawn.origin.y + px(CODE_LINE)),
+                    point(x(end.min(drawn.part.end)) + more, drawn.origin.y + line_height),
                 )
                 .intersect(&frame.texts[drawn.pane]);
                 frame.under.push(fill(mark, Hsla::from(t.accent).opacity(0.3)));
@@ -632,7 +651,7 @@ impl CodeView {
     /// The letter closest to a point, in one pane.
     fn spot(&self, pane: usize, position: Point<Pixels>) -> Option<Spot> {
         let near = |it: &&Drawn| {
-            let distance = position.y - it.origin.y - px(CODE_LINE / 2.);
+            let distance = position.y - it.origin.y - self.line_height() / 2.;
             f32::from(distance.abs()) as i64
         };
         let drawn = self.drawn.iter().filter(|it| it.pane == pane).min_by_key(near)?;
@@ -763,10 +782,11 @@ impl CodeView {
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let press = &event.keystroke;
-        let page = self.bounds.size.height - px(CODE_LINE * 2.);
+        let line = self.line_height();
+        let page = self.bounds.size.height - line * 2.;
         let by = match (press.key.as_str(), press.modifiers) {
-            ("up", m) if !m.modified() => point(px(0.), px(-CODE_LINE)),
-            ("down", m) if !m.modified() => point(px(0.), px(CODE_LINE)),
+            ("up", m) if !m.modified() => point(px(0.), -line),
+            ("down", m) if !m.modified() => point(px(0.), line),
             ("left", m) if !m.modified() => point(px(-40.), px(0.)),
             ("right", m) if !m.modified() => point(px(40.), px(0.)),
             ("pageup", _) => point(px(0.), -page),
@@ -807,8 +827,8 @@ fn shown(line: &str) -> (Shown, usize) {
 }
 
 /// Where a line continues on the next row.
-fn breaks(shown: &Shown, width: Pixels, window: &mut Window) -> Vec<usize> {
-    let mut wrapper = window.text_system().line_wrapper(code_font(), px(CODE_SIZE));
+fn breaks(shown: &Shown, zoom: f32, width: Pixels, window: &mut Window) -> Vec<usize> {
+    let mut wrapper = window.text_system().line_wrapper(code_font(), px(CODE_SIZE * zoom));
     let text = [LineFragment::text(&shown.text)];
     wrapper.wrap_line(&text, width, IndentAdjustment::NoIndent).map(|it| it.ix).collect()
 }
@@ -910,8 +930,8 @@ impl Element for Rows {
         window: &mut Window,
         cx: &mut App,
     ) -> Frame {
-        let t = theme(cx);
-        let frame = self.0.update(cx, |view, _| view.prepare(bounds, t, window));
+        let (t, zoom) = (theme(cx), zoom(cx));
+        let frame = self.0.update(cx, |view, _| view.prepare(bounds, zoom, t, window));
         let view = self.0.read(cx);
         if let Some((_, text)) = view.over.and_then(|over| view.wrong.get(over)).cloned() {
             let (view, mouse_position) = (tip(text)(window, cx), window.mouse_position());
@@ -935,6 +955,7 @@ impl Element for Rows {
         cx: &mut App,
     ) {
         let view = self.0.clone();
+        let height = view.read(cx).line_height();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for quad in frame.under.drain(..) {
                 window.paint_quad(quad);
@@ -946,7 +967,7 @@ impl Element for Rows {
             for (pane, text) in frame.texts.iter().enumerate() {
                 window.with_content_mask(Some(ContentMask { bounds: *text }), |window| {
                     for piece in drawn.iter().filter(|it| it.pane == pane) {
-                        let (at, height) = (piece.origin, px(CODE_LINE));
+                        let at = piece.origin;
                         let _ = piece.line.paint_background(at, height, TextAlign::Left, None, window, cx);
                         let _ = piece.line.paint(at, height, TextAlign::Left, None, window, cx);
                     }
@@ -967,7 +988,7 @@ impl Element for Rows {
             let (view, hitbox) = (view.clone(), hitbox.clone());
             move |event: &ScrollEvent, phase, window, cx| {
                 if phase.bubble() && hitbox.should_handle_scroll(window) {
-                    let mut by = event.delta.pixel_delta(px(CODE_LINE));
+                    let mut by = event.delta.pixel_delta(height);
                     // A finger never moves exactly straight.
                     if by.x.abs() < by.y.abs() * 0.5 {
                         by.x = px(0.);
@@ -1051,7 +1072,7 @@ mod tests {
 
     fn open(document: Arc<Document>, cx: &mut TestAppContext) -> (Entity<CodeView>, VisualTestContext) {
         cx.update(|cx| {
-            cx.set_global(Look(ThemeId::Khana));
+            cx.set_global(Look { theme: ThemeId::Khana, text: CODE_SIZE });
             crate::ui::bind_edit_keys(cx);
         });
         let window = cx.add_window(|_, cx| CodeView::new(cx));
@@ -1140,6 +1161,28 @@ mod tests {
         let (top, end) =
             view.read_with(&cx, |view, _| (view.drawn[0].origin.y, view.drawn.last().unwrap().origin.y));
         assert_eq!(end - top, px(CODE_LINE * (rows.len() - 1) as f32));
+    }
+
+    #[gpui::test]
+    fn larger_text_takes_more_room_and_stays_at_the_same_line(cx: &mut TestAppContext) {
+        let (view, mut cx) = open(modified(&text(900, &[]), &text(900, &[10])), cx);
+        view.update(&mut cx, |view, cx| view.go(Want::Line(400), cx));
+        cx.run_until_parked();
+        let first = |cx: &VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                let (one, two) = (&view.drawn[0], &view.drawn[1]);
+                (one.shown.text.clone(), two.origin.y - one.origin.y, one.line.width())
+            })
+        };
+        let (line, height, width) = first(&cx);
+        for (size, times) in [(CODE_SIZE * 2., 2.), (CODE_SIZE, 1.)] {
+            cx.update(|window, cx| {
+                cx.set_global(Look { theme: ThemeId::Khana, text: size });
+                window.refresh();
+            });
+            cx.run_until_parked();
+            assert_eq!(first(&cx), (line.clone(), height * times, width * times));
+        }
     }
 
     #[gpui::test]
