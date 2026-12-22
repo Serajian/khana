@@ -285,7 +285,7 @@ impl Repo {
             bail!("{path} has a merge conflict. Resolve it and add it with git first.");
         }
         let index = self.git_dir.join("index");
-        let staged = fs::read(&index).ok();
+        let staged = fs::metadata(&index).and_then(|meta| Ok((fs::read(&index)?, meta.modified()?))).ok();
         let run = |args: &[&str]| {
             let mut command = git(&self.root);
             command.args(args);
@@ -297,10 +297,13 @@ impl Repo {
         let only_here: &[&str] = if self.prefix.is_empty() { &[] } else { &["--", "."] };
         let done = run(&["add", "-A", "--", "."])
             .and_then(|_| run(&[&["commit", "-q", "-m", message], only_here].concat()));
-        if let (Err(_), Some(staged)) = (&done, staged) {
+        if let (Err(_), Some((staged, time))) = (&done, staged) {
             // What the user had staged before is staged again. The lock keeps other programs away.
             let lock = self.git_dir.join("index.lock");
-            let back = File::create_new(&lock).and_then(|mut file| file.write_all(&staged));
+            let back = File::create_new(&lock).and_then(|mut file| {
+                file.write_all(&staged)?;
+                file.set_modified(time)
+            });
             if let Err(error) = back.and_then(|()| fs::rename(&lock, &index)) {
                 eprintln!("khana: the index could not be put back: {error}");
             }
@@ -454,16 +457,20 @@ impl Repo {
         // Starting from the user's index keeps files that are tracked although
         // they are ignored, and saves hashing everything again.
         let theirs = self.git_dir.join("index");
-        let stamp = match fs::metadata(&theirs) {
-            Ok(meta) => format!("{:?} {}", meta.modified()?, meta.len()),
-            Err(_) => String::new(),
+        let (stamp, time) = match fs::metadata(&theirs) {
+            Ok(meta) => (format!("{:?} {}", meta.modified()?, meta.len()), Some(meta.modified()?)),
+            Err(_) => (String::new(), None),
         };
         let stamp_file = self.private.join("stamp");
         if fs::read_to_string(&stamp_file).ok().as_ref() != Some(&stamp) {
-            if stamp.is_empty() {
-                remove_if_there(&self.private.join("index"))?;
+            let ours = self.private.join("index");
+            if let Some(time) = time {
+                fs::copy(&theirs, &ours)?;
+                // Git looks inside every file that is as new as the index. A newer copy would hide
+                // an edit from the moment of the last commit.
+                File::options().write(true).open(&ours)?.set_modified(time)?;
             } else {
-                fs::copy(&theirs, self.private.join("index"))?;
+                remove_if_there(&ours)?;
             }
             fs::write(&stamp_file, &stamp)?;
         }
@@ -960,6 +967,32 @@ pub mod tests {
         let error = fixture.repo().commit("Merge").unwrap_err().to_string();
         assert!(error.contains("a.txt"), "{error}");
         assert_eq!(fixture.git(&["show", "HEAD:a.txt"]), "mine");
+    }
+
+    /// The time of a file that is as new as the index tells git nothing, so it looks inside.
+    #[test]
+    fn an_edit_in_the_moment_of_the_commit_is_seen() {
+        let fixture = Fixture::empty();
+        // Nobody can set the other time a file has.
+        fixture.git(&["config", "core.trustctime", "false"]);
+        let moment = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let at_once = |path: &str| {
+            let file = fs::File::options().write(true).open(fixture.dir.path().join(path)).unwrap();
+            file.set_modified(moment).unwrap();
+        };
+        fixture.write("a.txt", "one\n");
+        at_once("a.txt");
+        fixture.commit("First");
+        fixture.write("a.txt", "two\n");
+        at_once("a.txt");
+        at_once(".git/index");
+        assert_eq!(fixture.letters(Base::Commit), ["Modified a.txt"]);
+        // A commit that fails puts the index back, with its time.
+        fixture.write(".git/hooks/pre-commit", "#!/bin/sh\nexit 1\n");
+        let hook = fixture.dir.path().join(".git/hooks/pre-commit");
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(fixture.repo().commit("Second").is_err());
+        assert_eq!(fixture.git(&["status", "--porcelain"]), "M a.txt");
     }
 
     #[test]
