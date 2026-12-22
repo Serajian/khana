@@ -16,6 +16,14 @@ Download the file for your system from [the website](../index.html#get). Older v
 
 You do this only for a file from the browser. An [update](#updates) from inside Khana opens without it.
 
+With [Homebrew](https://brew.sh) you need none of these steps:
+
+```sh
+brew install --cask serajian/tap/khana
+```
+
+Homebrew checks the file against its checksum. Then it takes away the mark that macOS puts on downloads, so macOS does not ask.
+
 ### Linux
 
 The AppImage runs without installing:

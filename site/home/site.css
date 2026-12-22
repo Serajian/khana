@@ -85,8 +85,9 @@ h2 { font-size: clamp(1.7rem, 3vw, 2.4rem); line-height: 1.12; letter-spacing: -
 .systems { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px 56px; margin-block: 38px 34px; }
 .systems h3 { color: var(--strong); font-size: 1.2rem; font-weight: 600; }
 .systems .actions { margin-block: 14px 18px; }
+.systems .or { margin-top: 18px; }
 .systems strong { color: var(--strong); font-weight: 600; }
-.systems code { font-size: .88em; white-space: nowrap; }
+.systems p code { font-size: .88em; white-space: nowrap; }
 /* Two Latin names in a Persian sentence keep the order of the sentence. */
 .systems a { unicode-bidi: isolate; }
 .get h2 + p { margin-top: 12px; }
