@@ -247,6 +247,7 @@ impl Khana {
         });
         let row = |label: &'static str, key: String| {
             let key_box = div()
+                .flex_none()
                 .px(px(7.))
                 .py(px(2.))
                 .rounded(px(5.))
@@ -288,9 +289,9 @@ impl Khana {
                     this.recording = if this.recording == Some(command) { None } else { Some(command) };
                     cx.notify();
                 }));
-            div()
-                .children(part.map(|part| heading(part.1, t).pt(px(14.)).pb(px(4.))))
-                .child(line().child(div().flex_1().child(label)).child(change).child(key))
+            div().children(part.map(|part| heading(part.1, t).pt(px(14.)).pb(px(4.)))).child(
+                line().child(div().flex_1().min_w_0().child(label)).child(change.flex_none()).child(key),
+            )
         });
         let mac = cfg!(target_os = "macos");
         let fixed = [

@@ -545,7 +545,10 @@ impl Element for Lines {
                 scroll.x = scroll.x.min(cursor_x).max(cursor_x + px(8.) - bounds.size.width);
                 if editor.file {
                     let top = height * cursor_line as f32;
-                    scroll.y = scroll.y.min(top).max(top + height - bounds.size.height);
+                    let near = scroll.y.min(top).max(top + height - bounds.size.height);
+                    // After a jump the lines around the cursor are on screen too.
+                    let jump = (near - scroll.y).abs() > height * 2.;
+                    scroll.y = if jump { top - bounds.size.height / 2. } else { near };
                 }
             }
             let tall = (height * count as f32 - bounds.size.height).max(px(0.));
@@ -727,7 +730,8 @@ mod tests {
         editor.update(&mut cx, |it, cx| it.go_to(4000, 0, cx));
         cx.run_until_parked();
         let (first, count) = editor.read_with(&cx, |it, _| (it.drawn[0].0, it.drawn.len()));
-        assert!(first <= 4000 && first + count > 4000, "{first} {count}");
+        let middle = first + count / 2;
+        assert!(middle.abs_diff(4000) < 4, "the user sees what is around it: {first} {count}");
         assert!(count < 200, "{count}");
     }
 }

@@ -426,8 +426,12 @@ impl Khana {
     }
 
     pub fn change_settings(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
+        let keys = self.settings.keys.clone();
         change(&mut self.settings);
         self.apply_settings(cx);
+        if self.settings.keys != keys {
+            cx.set_menus(menus());
+        }
         if let Err(error) = store::save(&self.data.join("settings.json"), &self.settings) {
             self.fail(format!("The settings were not saved: {error:#}"), cx);
         }
@@ -982,6 +986,8 @@ fn bind_keys(keys: &Keys, cx: &mut App) {
     cx.bind_keys(all.into_iter().flatten());
 }
 
+/// The menu bar. A Mac runs its keys also when the terminal has not used them, so nothing is here that
+/// would be a surprise then.
 fn menus() -> Vec<Menu> {
     use editor::{Copy, Cut, Paste, Redo, SelectAll, Undo};
     vec![
@@ -1007,18 +1013,11 @@ fn menus() -> Vec<Menu> {
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
             MenuItem::separator(),
             MenuItem::action("Edit This File", Run(Command::Edit)),
-            MenuItem::action("Cancel the Edit", Run(Command::Cancel)),
         ]),
         Menu::new("Review").items([
             MenuItem::action("Next Change", Run(Command::Next)),
             MenuItem::action("Previous Change", Run(Command::Previous)),
-            MenuItem::separator(),
-            MenuItem::action("Accept This Change", Run(Command::Accept)),
-            MenuItem::action("Reject This Change", Run(Command::Reject)),
-            MenuItem::action("Take Back Accept or Reject", Run(Command::Restore)),
             MenuItem::action("Mark File as Viewed", Run(Command::Viewed)),
-            MenuItem::separator(),
-            MenuItem::action("Commit…", Run(Command::Commit)),
             MenuItem::action("Follow the Agent", Run(Command::Follow)),
         ]),
         Menu::new("View").items([
@@ -1052,7 +1051,6 @@ pub fn prepare(cx: &mut App) {
 pub fn launch(paths: Vec<PathBuf>, first: Option<First>, cx: &mut App) {
     prepare(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.set_menus(menus());
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             cx.quit();
@@ -1085,6 +1083,8 @@ pub fn launch(paths: Vec<PathBuf>, first: Option<First>, cx: &mut App) {
             }
             khana
         });
+        // After the settings have been read, because the menus show the keys.
+        cx.set_menus(menus());
         window.on_window_should_close(cx, {
             let khana = khana.clone();
             move |window, cx| {

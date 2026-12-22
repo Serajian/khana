@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui::{Context, HeadlessAppContext, Window, WindowHandle, px, size};
+use gpui::{Context, EntityInputHandler, HeadlessAppContext, Window, WindowHandle, px, size};
 use tempfile::TempDir;
 
 use super::bottom::Bottom;
@@ -382,4 +382,21 @@ fn shots() {
         studio.act(move |khana, _, cx| khana.change_settings(cx, |settings| settings.theme = id));
         studio.shot(&format!("theme-{}", id.theme().name.to_lowercase()));
     }
+    studio.act(|khana, window, cx| {
+        khana.change_settings(cx, |settings| settings.theme = ThemeId::Khana);
+        khana.show_side(Some(Side::Changes), cx);
+        khana.code.update(cx, |code, cx| code.go(Want::Hunk(2), cx));
+        khana.start_edit(window, cx);
+    });
+    studio.act(|khana, window, cx| {
+        let editor = khana.editing.as_ref().unwrap().editor.clone();
+        editor.update(cx, |editor, cx| {
+            editor.replace_text_in_range(None, "\t\tlog.Print(\"a session is missing\")\n", window, cx)
+        });
+    });
+    studio.act(|khana, window, cx| {
+        let items = khana.file_items("internal/auth/session.go");
+        khana.open_menu(gpui::point(px(190.), px(430.)), items, window, cx);
+    });
+    studio.shot("edit");
 }
