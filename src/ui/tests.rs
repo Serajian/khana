@@ -568,6 +568,30 @@ fn every_project_has_its_own_terminal(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn every_panel_opens_from_the_terminal(cx: &mut TestAppContext) {
+    let project = two_changes();
+    let data = TempDir::new().unwrap();
+    let mut screen = Screen::with(&[&project], &data, cx);
+    let keys = screen.get(|khana| khana.settings.keys.clone());
+    for (command, side) in [
+        (Command::Git, Side::Git),
+        (Command::Structure, Side::Structure),
+        (Command::Bookmarks, Side::Bookmarks),
+        (Command::Changes, Side::Changes),
+        (Command::Project, Side::Project),
+    ] {
+        screen.act(|khana, _| khana.bottom = None);
+        screen.run(Command::Terminal);
+        screen.keys(keys.key(command));
+        assert_eq!(screen.get(|khana| khana.side), Some(side));
+    }
+    screen.act(|khana, _| khana.bottom = None);
+    screen.run(Command::Terminal);
+    screen.keys(keys.key(Command::Problems));
+    assert_eq!(screen.get(|khana| khana.bottom), Some(Bottom::Problems));
+}
+
+#[gpui::test]
 fn a_running_program_is_not_ended_without_a_question(cx: &mut TestAppContext) {
     let project = two_changes();
     let data = TempDir::new().unwrap();

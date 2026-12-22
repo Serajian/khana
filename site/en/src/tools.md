@@ -2,7 +2,7 @@
 
 ## Terminal
 
-Every project has its own terminal. It starts your shell in the project folder and keeps running when you go to another project. If you close a project while something still runs in its terminal, Khana asks first.
+Every project has its own terminal. It starts your shell in the project folder and keeps running when you go to another project. While you type in it, keys go to your shell. The keys of the panels still work, so there is always a way out. If you close a project while something still runs in its terminal, Khana asks first.
 
 ![The terminal of a project below its code](../assets/images/terminal.webp)
 

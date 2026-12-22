@@ -752,7 +752,13 @@ fn bind_keys(keys: &Keys, cx: &mut App) {
             Command::Next | Command::Previous | Command::Toggle | Command::Viewed => quiet,
             Command::Follow | Command::Wrap | Command::Bookmark | Command::NextTab => quiet,
             // A shell uses many of these keys itself, but there has to be a way out of it.
-            Command::Terminal | Command::Project | Command::Changes => None,
+            Command::Terminal
+            | Command::Project
+            | Command::Changes
+            | Command::Git
+            | Command::Structure
+            | Command::Bookmarks
+            | Command::Problems => None,
             _ => Some("!Terminal"),
         };
         all.push(bind(key, Run(*command), context, cx));
