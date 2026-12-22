@@ -27,7 +27,7 @@
   "split-text": "Both sides scroll together, and the words that changed stand out from the line around them. One key takes you from change to change and from file to file. <a href=\"guide/changes.html\">All views</a>",
   "split-alt": "A Go file with the old code on the left and the new code on the right",
   "pulls-title": "Pull requests, without leaving your branch",
-  "pulls-text": "Open a pull request from GitHub or a merge request from GitLab and read it like your own changes. Your branch and your files stay where they are. <a href=\"guide/git.html\">Sign in</a>",
+  "pulls-text": "Open a pull request from GitHub or a merge request from GitLab and read it like your own changes, against any branch you choose. Your branch and your files stay where they are. <a href=\"guide/git.html\">Sign in</a>",
   "pulls-alt": "Two open pull requests, one of them open with its files",
   "light-title": "Light enough to leave open",
   "light-text": "The app is 22 MB. With ten small test projects open on a Mac it took about 80 MB of memory at rest and 171 MB at its peak. Only the project in front runs a language server, and you can see what each program costs. <a href=\"guide/usage.html\">Who uses what</a>",
