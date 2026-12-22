@@ -44,7 +44,8 @@ tree-sitter-yaml = "0.7"
 unicode-segmentation = "1.14"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui_platform = { version = "0.3", default-features = false, features = ["font-kit"] }
+# runtime_shaders: builds without Xcode's separate Metal Toolchain download.
+gpui_platform = { version = "0.3", default-features = false, features = ["font-kit", "runtime_shaders"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { version = "0.3", default-features = false, features = ["wayland", "x11"] }

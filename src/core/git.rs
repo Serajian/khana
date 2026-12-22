@@ -1,0 +1,808 @@
+//! Reads a repository by running git.
+//!
+//! Khana never touches the user's index or object folder while reading. It
+//! stages the working tree into a private index instead, so new files,
+//! renames and ignored files behave exactly as they do in git.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+/// What the working tree is compared with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Base {
+    #[default]
+    Commit,
+    Main,
+    Agent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Status {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    pub path: String,
+    /// The old path of a renamed file.
+    pub from: Option<String>,
+    pub status: Status,
+    /// Object ids of both sides.
+    pub old: Option<String>,
+    pub new: Option<String>,
+    pub added: usize,
+    pub removed: usize,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    Text,
+    /// A symbolic link or a binary file: it changes as a whole.
+    Whole,
+    Submodule,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scan {
+    /// The branch name, or a short commit id when no branch is checked out.
+    pub head: String,
+    pub files: Vec<String>,
+    pub changes: Vec<Change>,
+    /// Files that differ from the last commit, whatever the base is.
+    pub pending: usize,
+    /// Ignored folders and files, relative to the project.
+    pub ignored: Vec<String>,
+    /// `false` when the chosen base does not exist here.
+    pub has_base: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Branch {
+    pub name: String,
+    pub current: bool,
+    pub time: i64,
+    pub ahead: usize,
+    pub behind: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub id: String,
+    pub author: String,
+    pub time: i64,
+    pub subject: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Repo {
+    root: PathBuf,
+    /// The place of `root` inside the repository, empty or ending in a slash.
+    prefix: String,
+    git_dir: PathBuf,
+    common_dir: PathBuf,
+    private: PathBuf,
+    /// One scan or snapshot at a time: they share the private index.
+    busy: Arc<Mutex<()>>,
+}
+
+impl Repo {
+    /// `private` is a folder Khana owns. `None` means `root` is not inside a
+    /// git repository.
+    pub fn open(root: &Path, private: &Path) -> Result<Option<Repo>> {
+        let output = git(root)
+            .env("LC_ALL", "C")
+            .args(["rev-parse", "--path-format=absolute", "--absolute-git-dir"])
+            .args(["--git-common-dir", "--show-prefix", "--is-inside-work-tree"])
+            .output()
+            .context("git could not be started")?;
+        if !output.status.success() {
+            let error = String::from_utf8_lossy(&output.stderr);
+            if error.contains("not a git repository") {
+                return Ok(None);
+            }
+            bail!("{}", error.trim());
+        }
+        let text = String::from_utf8(output.stdout)?;
+        let mut lines = text.lines();
+        let mut next = || lines.next().unwrap_or_default();
+        let (git_dir, common_dir, prefix) = (next().into(), next().into(), next().to_string());
+        if next() != "true" {
+            return Ok(None);
+        }
+        let repo = Repo {
+            root: root.to_path_buf(),
+            prefix,
+            git_dir,
+            common_dir,
+            private: private.to_path_buf(),
+            busy: Arc::default(),
+        };
+        // Every edit leaves an object behind. Without a snapshot to keep, a
+        // new session starts clean.
+        if !repo.snapshot_file().exists() {
+            repo.clear_private()?;
+        }
+        Ok(Some(repo))
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The folders whose files say that the branch or the index moved.
+    pub fn git_dirs(&self) -> [&Path; 2] {
+        [&self.git_dir, &self.common_dir]
+    }
+
+    pub fn scan(&self, base: Base) -> Result<Scan> {
+        let _busy = self.busy.lock().unwrap_or_else(|error| error.into_inner());
+        self.stage()?;
+        let last_commit = self.last_commit()?;
+        let chosen = self.base_tree(base, &last_commit);
+        let head = match self.text(&["symbolic-ref", "--short", "-q", "HEAD"]) {
+            Ok(branch) => branch,
+            Err(_) => self.text(&["rev-parse", "--short", "HEAD"])?,
+        };
+        let has_base = chosen.is_some();
+        let tree = chosen.unwrap_or_else(|| last_commit.clone());
+        let compare = |tree: &str| {
+            let output = self.run(self.private().args(["diff-index", "--cached"]).args(DIFF).arg(tree))?;
+            parse_diff(&output)
+        };
+        let changes = compare(&tree)?;
+        let pending = if tree == last_commit { changes.len() } else { compare(&last_commit)?.len() };
+        let list = |args: &[&str]| -> Result<Vec<String>> {
+            let output = self.run(self.private().args(["ls-files", "-z"]).args(args))?;
+            Ok(fields(&output).map(|path| String::from_utf8_lossy(path).into_owned()).collect())
+        };
+        Ok(Scan {
+            head,
+            files: list(&[])?,
+            changes,
+            pending,
+            ignored: list(&["-o", "-i", "--exclude-standard", "--directory"])?,
+            has_base,
+        })
+    }
+
+    /// Puts a whole file back to its old side. Returns a snapshot to undo it.
+    pub fn take_back(&self, base: Base, change: &Change) -> Result<String> {
+        if change.kind == Kind::Submodule {
+            bail!("A submodule can only be changed with git");
+        }
+        let _busy = self.busy.lock().unwrap_or_else(|error| error.into_inner());
+        self.stage()?;
+        let old_path = change.from.as_ref().unwrap_or(&change.path);
+        let old_path_is_free = change.from.is_none() || self.staged(old_path).is_none();
+        if self.staged(&change.path) != change.new || !old_path_is_free {
+            bail!("{} {CHANGED}", change.path);
+        }
+        let snapshot = String::from_utf8(self.run(self.private().arg("write-tree"))?)?.trim().to_string();
+        if change.old.is_some() {
+            let last_commit = self.last_commit()?;
+            let tree = self.base_tree(base, &last_commit).unwrap_or(last_commit);
+            self.write_from(&tree, old_path)?;
+        }
+        if change.old.is_none() || change.from.is_some() {
+            remove_if_there(&self.root.join(&change.path))?;
+        }
+        Ok(snapshot)
+    }
+
+    /// Undoes [`Repo::take_back`], unless the file changed since.
+    pub fn bring_back(&self, snapshot: &str, change: &Change) -> Result<()> {
+        let _busy = self.busy.lock().unwrap_or_else(|error| error.into_inner());
+        self.stage()?;
+        let old_path = change.from.as_ref().unwrap_or(&change.path);
+        let new_path_is_free = change.from.is_none() || self.staged(&change.path).is_none();
+        if self.staged(old_path) != change.old || !new_path_is_free {
+            bail!("{old_path} {CHANGED}");
+        }
+        if change.new.is_some() {
+            self.write_from(snapshot, &change.path)?;
+        }
+        if change.new.is_none() || change.from.is_some() {
+            remove_if_there(&self.root.join(old_path))?;
+        }
+        Ok(())
+    }
+
+    /// The object id of a file in the private index.
+    fn staged(&self, path: &str) -> Option<String> {
+        let name = format!(":{}{path}", self.prefix);
+        let id = self.run(self.private().args(["rev-parse", "--verify", "-q", &name])).ok()?;
+        Some(String::from_utf8_lossy(&id).trim().to_string())
+    }
+
+    fn write_from(&self, tree: &str, path: &str) -> Result<()> {
+        let source = format!("--source={tree}");
+        self.run(self.private().args(["restore", &source, "--worktree", "--", path]))?;
+        Ok(())
+    }
+
+    /// Remembers the working tree as it is now, for [`Base::Agent`].
+    pub fn count_from_now(&self) -> Result<()> {
+        let _busy = self.busy.lock().unwrap_or_else(|error| error.into_inner());
+        self.clear_private()?;
+        self.stage()?;
+        let tree = self.run(self.private().arg("write-tree"))?;
+        fs::write(self.snapshot_file(), String::from_utf8_lossy(&tree).trim())?;
+        Ok(())
+    }
+
+    /// The content of an object, with the line endings it has on disk.
+    pub fn blob(&self, id: &str, path: &str) -> Result<Vec<u8>> {
+        let path = format!("--path={}{path}", self.prefix);
+        self.run(self.private().args(["cat-file", "--filters", &path, id]))
+    }
+
+    pub fn commit(&self, message: &str) -> Result<()> {
+        self.text(&["add", "-A", "--", "."])?;
+        let mut command = git(&self.root);
+        command.args(["commit", "-q", "-m", message]);
+        if !self.prefix.is_empty() {
+            // Other folders of the repository may have staged work of their own.
+            command.args(["--", "."]);
+        }
+        self.run(&mut command)?;
+        Ok(())
+    }
+
+    /// Local branches, the current one first, then by date. Ahead and behind
+    /// count from the main branch.
+    pub fn branches(&self) -> Result<Vec<Branch>> {
+        let format = "--format=%(refname:short)%00%(HEAD)%00%(committerdate:unix)";
+        let list =
+            self.text(&["for-each-ref", "--sort=-committerdate", "--count=100", format, "refs/heads"])?;
+        let main = self.main_ref();
+        let mut branches = Vec::new();
+        for line in list.lines() {
+            let mut parts = line.split('\0');
+            let mut next = || parts.next().unwrap_or_default();
+            let (name, current, time) = (next().to_string(), next() == "*", next().parse()?);
+            let range = main.as_ref().map(|main| format!("{main}...refs/heads/{name}"));
+            let counts = range
+                .and_then(|range| self.text(&["rev-list", "--left-right", "--count", &range]).ok())
+                .unwrap_or_default();
+            let mut counts = counts.split_whitespace().map(|count| count.parse().unwrap_or(0));
+            let behind = counts.next().unwrap_or(0);
+            branches.push(Branch { name, current, time, ahead: counts.next().unwrap_or(0), behind });
+        }
+        branches.sort_by_key(|branch| !branch.current);
+        Ok(branches)
+    }
+
+    pub fn log(&self, count: usize) -> Result<Vec<Commit>> {
+        if self.text(&["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
+            return Ok(Vec::new());
+        }
+        let count = format!("-{count}");
+        let output = self.run(git(&self.root).args([
+            "-c",
+            "log.showSignature=false",
+            "log",
+            &count,
+            "-z",
+            "--format=%H%x1f%an%x1f%ct%x1f%s",
+            "--",
+            ".",
+        ]))?;
+        fields(&output)
+            .map(|record| {
+                let record = String::from_utf8_lossy(record);
+                let mut parts = record.splitn(4, '\x1f').map(str::to_string);
+                let mut next = || parts.next().unwrap_or_default();
+                Ok(Commit { id: next(), author: next(), time: next().parse()?, subject: next() })
+            })
+            .collect()
+    }
+
+    /// The files between two trees. Without `from`, what `to` itself changed.
+    pub fn between(&self, from: Option<&str>, to: &str) -> Result<Vec<Change>> {
+        let from = match from {
+            Some(from) => from.to_string(),
+            None => match self.text(&["rev-parse", "--verify", "-q", &format!("{to}^")]) {
+                Ok(parent) => parent,
+                Err(_) => self.empty_tree()?,
+            },
+        };
+        let output = self.run(git(&self.root).args(["diff-tree", "-r"]).args(DIFF).args([&from, to]))?;
+        parse_diff(&output)
+    }
+
+    /// Brings the private index up to date with the working tree.
+    fn stage(&self) -> Result<()> {
+        fs::create_dir_all(self.private.join("objects"))?;
+        // Left behind when Khana was closed in the middle of a scan.
+        remove_if_there(&self.private.join("index.lock"))?;
+        // Starting from the user's index keeps files that are tracked although
+        // they are ignored, and saves hashing everything again.
+        let theirs = self.git_dir.join("index");
+        let stamp = match fs::metadata(&theirs) {
+            Ok(meta) => format!("{:?} {}", meta.modified()?, meta.len()),
+            Err(_) => String::new(),
+        };
+        let stamp_file = self.private.join("stamp");
+        if fs::read_to_string(&stamp_file).ok().as_ref() != Some(&stamp) {
+            if stamp.is_empty() {
+                remove_if_there(&self.private.join("index"))?;
+            } else {
+                fs::copy(&theirs, self.private.join("index"))?;
+            }
+            fs::write(&stamp_file, &stamp)?;
+        }
+        // A file nobody can read must not hide all the others.
+        let output = self.private().args(["add", "-A", "--ignore-errors", "--", "."]).output()?;
+        if !output.status.success() && !self.private.join("index").exists() {
+            bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        Ok(())
+    }
+
+    fn base_tree(&self, base: Base, last_commit: &str) -> Option<String> {
+        match base {
+            Base::Commit => Some(last_commit.to_string()),
+            Base::Main => self.main_ref().and_then(|main| self.text(&["merge-base", "HEAD", &main]).ok()),
+            Base::Agent => fs::read_to_string(self.snapshot_file()).ok(),
+        }
+    }
+
+    fn last_commit(&self) -> Result<String> {
+        self.text(&["rev-parse", "--verify", "-q", "HEAD"]).or_else(|_| self.empty_tree())
+    }
+
+    fn empty_tree(&self) -> Result<String> {
+        self.text(&["hash-object", "-t", "tree", "/dev/null"])
+    }
+
+    fn main_ref(&self) -> Option<String> {
+        let names =
+            ["origin/HEAD", "origin/main", "origin/master"].map(|name| format!("refs/remotes/{name}"));
+        let local = ["main", "master"].map(|name| format!("refs/heads/{name}"));
+        (names.into_iter().chain(local))
+            .find(|name| self.text(&["rev-parse", "--verify", "-q", name]).is_ok())
+    }
+
+    fn snapshot_file(&self) -> PathBuf {
+        self.private.join("agent")
+    }
+
+    fn clear_private(&self) -> Result<()> {
+        remove_if_there(&self.private.join("index"))?;
+        remove_if_there(&self.private.join("stamp"))?;
+        match fs::remove_dir_all(self.private.join("objects")) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Git with Khana's own index and object folder. It still finds the
+    /// objects of the repository, but writes none there.
+    fn private(&self) -> Command {
+        let objects = self.common_dir.join("objects");
+        let objects = objects.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+        let mut command = git(&self.root);
+        command
+            .env("GIT_INDEX_FILE", self.private.join("index"))
+            .env("GIT_OBJECT_DIRECTORY", self.private.join("objects"))
+            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", OsString::from(format!("\"{objects}\"")))
+            .env("GIT_LFS_SKIP_SMUDGE", "1")
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .args(["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false"])
+            .args(["-c", "core.safecrlf=false", "-c", "advice.addEmbeddedRepo=false"]);
+        command
+    }
+
+    fn run(&self, command: &mut Command) -> Result<Vec<u8>> {
+        let output = command.output().context("git could not be started")?;
+        if output.status.success() {
+            return Ok(output.stdout);
+        }
+        let error = String::from_utf8_lossy(&output.stderr);
+        let error = if error.trim().is_empty() { String::from_utf8_lossy(&output.stdout) } else { error };
+        bail!("{}", error.trim())
+    }
+
+    fn text(&self, args: &[&str]) -> Result<String> {
+        let output = self.run(git(&self.root).args(args))?;
+        Ok(String::from_utf8_lossy(&output).trim_end().to_string())
+    }
+}
+
+/// Follows a file name.
+pub const CHANGED: &str = "changed in the meantime. Look at it again first.";
+
+const DIFF: [&str; 7] = ["-M", "--raw", "--numstat", "-z", "--no-abbrev", "--no-ext-diff", "--relative"];
+
+fn git(root: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(root)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .stdin(Stdio::null());
+    command
+}
+
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+fn fields(output: &[u8]) -> impl Iterator<Item = &[u8]> {
+    output.split(|byte| *byte == 0).filter(|field| !field.is_empty())
+}
+
+/// Reads `--raw --numstat -z`: first every file with its ids, then the line
+/// counts in the same order.
+fn parse_diff(output: &[u8]) -> Result<Vec<Change>> {
+    let mut parts = output.split(|byte| *byte == 0).map(String::from_utf8_lossy);
+    let mut changes: Vec<Change> = Vec::new();
+    let mut counted = 0;
+    while let Some(part) = parts.next() {
+        let mut path = || parts.next().map(|path| path.into_owned()).context("git output ended early");
+        if let Some(raw) = part.strip_prefix(':') {
+            let raw: Vec<&str> = raw.split(' ').collect();
+            let [old_mode, new_mode, old, new, status] = raw[..] else {
+                bail!("unexpected git output: {part}");
+            };
+            let first = path()?;
+            let (status, from, path) = match status.as_bytes().first() {
+                Some(b'A') => (Status::Added, None, first),
+                Some(b'D') => (Status::Deleted, None, first),
+                Some(b'R') => (Status::Renamed, Some(first), path()?),
+                _ => (Status::Modified, None, first),
+            };
+            let id = |id: &str| id.bytes().any(|byte| byte != b'0').then(|| id.to_string());
+            let kind = match (old_mode, new_mode) {
+                ("160000", _) | (_, "160000") => Kind::Submodule,
+                ("120000", _) | (_, "120000") => Kind::Whole,
+                _ => Kind::Text,
+            };
+            changes.push(Change {
+                path,
+                from,
+                status,
+                old: id(old),
+                new: id(new),
+                added: 0,
+                removed: 0,
+                kind,
+            });
+        } else if !part.is_empty() {
+            let mut counts = part.splitn(3, '\t');
+            let (added, removed) = (counts.next().unwrap_or("-"), counts.next().unwrap_or("-"));
+            let change = changes.get_mut(counted).context("git counted more files than it listed")?;
+            counted += 1;
+            if added == "-" && change.kind == Kind::Text {
+                change.kind = Kind::Whole;
+            }
+            change.added = added.parse().unwrap_or(0);
+            change.removed = removed.parse().unwrap_or(0);
+            if counts.next() == Some("") {
+                path()?;
+                path()?;
+            }
+        }
+    }
+    Ok(changes)
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::fs;
+    use std::process::Command;
+    use tempfile::TempDir;
+
+    pub struct Fixture {
+        pub dir: TempDir,
+        pub private: TempDir,
+    }
+
+    impl Fixture {
+        pub fn empty() -> Self {
+            let fixture =
+                Fixture { dir: tempfile::tempdir().unwrap(), private: tempfile::tempdir().unwrap() };
+            fixture.git(&["init", "-q", "-b", "main"]);
+            fixture.git(&["config", "user.name", "Test"]);
+            fixture.git(&["config", "user.email", "test@example.com"]);
+            fixture.git(&["config", "commit.gpgsign", "false"]);
+            fixture
+        }
+
+        pub fn with(files: &[(&str, &str)]) -> Self {
+            let fixture = Self::empty();
+            for (path, text) in files {
+                fixture.write(path, text);
+            }
+            fixture.commit("First");
+            fixture
+        }
+
+        pub fn git(&self, args: &[&str]) -> String {
+            let output = Command::new("git").current_dir(self.dir.path()).args(args).output().unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        }
+
+        pub fn write(&self, path: &str, text: impl AsRef<[u8]>) {
+            let path = self.dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+
+        pub fn remove(&self, path: &str) {
+            fs::remove_file(self.dir.path().join(path)).unwrap();
+        }
+
+        pub fn commit(&self, message: &str) {
+            self.git(&["add", "-A"]);
+            self.git(&["commit", "-q", "-m", message]);
+        }
+
+        pub fn repo(&self) -> Repo {
+            Repo::open(self.dir.path(), self.private.path()).unwrap().unwrap()
+        }
+
+        fn letters(&self, base: Base) -> Vec<String> {
+            let scan = self.repo().scan(base).unwrap();
+            scan.changes.iter().map(|c| format!("{:?} {}", c.status, c.path)).collect()
+        }
+    }
+
+    #[test]
+    fn a_plain_folder_is_not_a_repository() {
+        let (dir, private) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        assert!(Repo::open(dir.path(), private.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn scan_lists_every_kind_of_change() {
+        let long = "one\ntwo\nthree\nfour\nfive\nsix\n";
+        let fixture = Fixture::with(&[("a.txt", "a\n"), ("b.txt", "b\n"), ("old.txt", long)]);
+        fixture.write("a.txt", "A\nnew\n");
+        fixture.remove("b.txt");
+        fixture.write("dir/c.txt", "c\n");
+        fs::rename(fixture.dir.path().join("old.txt"), fixture.dir.path().join("new.txt")).unwrap();
+
+        let scan = fixture.repo().scan(Base::Commit).unwrap();
+        let found: Vec<_> = scan
+            .changes
+            .iter()
+            .map(|c| (c.path.as_str(), c.status, c.from.as_deref(), c.added, c.removed))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("a.txt", Status::Modified, None, 2, 1),
+                ("b.txt", Status::Deleted, None, 0, 1),
+                ("dir/c.txt", Status::Added, None, 1, 0),
+                ("new.txt", Status::Renamed, Some("old.txt"), 0, 0),
+            ]
+        );
+        assert_eq!(scan.head, "main");
+        assert_eq!(scan.pending, 4);
+        assert_eq!(scan.files, ["a.txt", "dir/c.txt", "new.txt"]);
+        assert!(scan.has_base);
+    }
+
+    #[test]
+    fn scan_leaves_the_repository_untouched() {
+        let fixture = Fixture::with(&[("a.txt", "a\n")]);
+        fixture.write("a.txt", "b\n");
+        fixture.write("new.txt", "n\n");
+        let state = |f: &Fixture| {
+            (
+                f.git(&["status", "--porcelain"]),
+                f.git(&["count-objects"]),
+                fs::read(f.dir.path().join(".git/index")).unwrap(),
+            )
+        };
+        let before = state(&fixture);
+        fixture.repo().scan(Base::Commit).unwrap();
+        assert_eq!(state(&fixture), before);
+    }
+
+    #[test]
+    fn scan_follows_edits_made_after_the_first_scan() {
+        let fixture = Fixture::with(&[("a.txt", "a\n")]);
+        let repo = fixture.repo();
+        assert!(repo.scan(Base::Commit).unwrap().changes.is_empty());
+        fixture.write("a.txt", "longer than before\n");
+        assert_eq!(repo.scan(Base::Commit).unwrap().changes.len(), 1);
+        fixture.commit("Second");
+        assert!(repo.scan(Base::Commit).unwrap().changes.is_empty());
+    }
+
+    #[test]
+    fn scan_works_before_the_first_commit() {
+        let fixture = Fixture::empty();
+        fixture.write("a.txt", "a\n");
+        assert_eq!(fixture.letters(Base::Commit), ["Added a.txt"]);
+        assert_eq!(fixture.repo().scan(Base::Main).unwrap().head, "main");
+    }
+
+    #[test]
+    fn scan_names_a_detached_head_by_its_commit() {
+        let fixture = Fixture::with(&[("a.txt", "a\n")]);
+        fixture.git(&["checkout", "-q", "--detach"]);
+        let head = fixture.repo().scan(Base::Commit).unwrap().head;
+        assert!(fixture.git(&["rev-parse", "HEAD"]).starts_with(&head) && head.len() >= 7);
+    }
+
+    #[test]
+    fn scan_keeps_unusual_file_names() {
+        let fixture = Fixture::with(&[("keep.txt", "k\n")]);
+        let names = ["a b.txt", "q\"uote.txt", "tab\there.txt", "فایل.txt", "new\nline.txt"];
+        for name in names {
+            fixture.write(name, "x\n");
+        }
+        let scan = fixture.repo().scan(Base::Commit).unwrap();
+        let mut found: Vec<_> = scan.changes.iter().map(|c| c.path.as_str()).collect();
+        found.sort();
+        let mut names = names.to_vec();
+        names.sort();
+        assert_eq!(found, names);
+    }
+
+    #[test]
+    fn scan_skips_ignored_files_and_names_their_folders() {
+        let fixture = Fixture::with(&[(".gitignore", "target/\n*.log\n"), ("a.txt", "a\n")]);
+        fixture.write("target/debug/x.o", "x");
+        fixture.write("run.log", "x");
+        let scan = fixture.repo().scan(Base::Commit).unwrap();
+        assert!(scan.changes.is_empty());
+        assert_eq!(scan.ignored, ["run.log", "target/"]);
+    }
+
+    #[test]
+    fn scan_sees_an_ignored_file_that_was_committed_by_force() {
+        let fixture = Fixture::with(&[(".gitignore", "*.log\n")]);
+        let repo = fixture.repo();
+        repo.scan(Base::Commit).unwrap();
+        fixture.write("kept.log", "x\n");
+        fixture.git(&["add", "-f", "kept.log"]);
+        fixture.git(&["commit", "-q", "-m", "Keep it"]);
+        assert!(repo.scan(Base::Commit).unwrap().changes.is_empty());
+    }
+
+    #[test]
+    fn scan_marks_binary_files_as_whole() {
+        let fixture = Fixture::with(&[("a.bin", "a\0b")]);
+        fixture.write("a.bin", b"a\0c");
+        assert_eq!(fixture.repo().scan(Base::Commit).unwrap().changes[0].kind, Kind::Whole);
+    }
+
+    #[test]
+    fn main_base_lists_only_the_work_of_this_branch() {
+        let fixture = Fixture::with(&[("a.txt", "a\n")]);
+        fixture.git(&["checkout", "-q", "-b", "feature"]);
+        fixture.write("mine.txt", "m\n");
+        fixture.commit("Mine");
+        fixture.git(&["checkout", "-q", "main"]);
+        fixture.write("theirs.txt", "t\n");
+        fixture.commit("Theirs");
+        fixture.git(&["checkout", "-q", "feature"]);
+        fixture.write("a.txt", "b\n");
+
+        assert_eq!(fixture.letters(Base::Main), ["Modified a.txt", "Added mine.txt"]);
+        assert_eq!(fixture.letters(Base::Commit), ["Modified a.txt"]);
+        assert_eq!(fixture.repo().scan(Base::Main).unwrap().pending, 1);
+    }
+
+    #[test]
+    fn agent_base_counts_from_the_marked_moment() {
+        let fixture = Fixture::with(&[("a.txt", "a\n")]);
+        let repo = fixture.repo();
+        assert!(!repo.scan(Base::Agent).unwrap().has_base);
+
+        fixture.write("before.txt", "b\n");
+        repo.count_from_now().unwrap();
+        assert!(repo.scan(Base::Agent).unwrap().changes.is_empty());
+
+        fixture.write("after.txt", "x\n");
+        assert_eq!(fixture.letters(Base::Agent), ["Added after.txt"]);
+    }
+
+    #[test]
+    fn a_project_can_be_a_folder_inside_a_repository() {
+        let fixture = Fixture::with(&[("app/a.txt", "a\n"), ("other/b.txt", "b\n")]);
+        fixture.write("app/a.txt", "A\n");
+        fixture.write("other/b.txt", "B\n");
+        let repo = Repo::open(&fixture.dir.path().join("app"), fixture.private.path()).unwrap().unwrap();
+        let scan = repo.scan(Base::Commit).unwrap();
+        assert_eq!(scan.changes.len(), 1);
+        assert_eq!(scan.changes[0].path, "a.txt");
+        assert_eq!(scan.files, ["a.txt"]);
+    }
+
+    #[test]
+    fn blob_reads_both_sides() {
+        let fixture = Fixture::with(&[("a.txt", "old\n")]);
+        fixture.write("a.txt", "new\n");
+        let repo = fixture.repo();
+        let change = repo.scan(Base::Commit).unwrap().changes.remove(0);
+        assert_eq!(repo.blob(&change.old.unwrap(), "a.txt").unwrap(), b"old\n");
+        assert_eq!(repo.blob(&change.new.unwrap(), "a.txt").unwrap(), b"new\n");
+    }
+
+    #[test]
+    fn commit_takes_every_change() {
+        let fixture = Fixture::with(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+        fixture.write("a.txt", "A\n");
+        fixture.write("new.txt", "n\n");
+        fixture.remove("b.txt");
+        fixture.repo().commit("Second\n\nWith a body").unwrap();
+        assert_eq!(fixture.git(&["status", "--porcelain"]), "");
+        assert_eq!(fixture.git(&["log", "-1", "--format=%s|%b"]), "Second|With a body");
+    }
+
+    #[test]
+    fn a_failed_commit_explains_itself() {
+        let fixture = Fixture::with(&[("a.txt", "a\n")]);
+        fixture.write("a.txt", "A\n");
+        fixture.write(".git/hooks/pre-commit", "#!/bin/sh\necho 'lint failed' >&2\nexit 1\n");
+        Command::new("chmod")
+            .arg("+x")
+            .arg(fixture.dir.path().join(".git/hooks/pre-commit"))
+            .status()
+            .unwrap();
+        let error = fixture.repo().commit("Second").unwrap_err().to_string();
+        assert!(error.contains("lint failed"), "{error}");
+    }
+
+    #[test]
+    fn branches_count_from_main() {
+        let fixture = Fixture::with(&[("a.txt", "a\n")]);
+        fixture.git(&["checkout", "-q", "-b", "feature"]);
+        fixture.write("b.txt", "b\n");
+        fixture.commit("Second");
+        let branches = fixture.repo().branches().unwrap();
+        let found: Vec<_> =
+            branches.iter().map(|b| (b.name.as_str(), b.current, b.ahead, b.behind)).collect();
+        assert_eq!(found, [("feature", true, 1, 0), ("main", false, 0, 0)]);
+    }
+
+    #[test]
+    fn log_starts_with_the_newest_commit() {
+        let fixture = Fixture::with(&[("a.txt", "a\n")]);
+        fixture.write("a.txt", "b\n");
+        fixture.commit("Second | with \"signs\"");
+        let log = fixture.repo().log(10).unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!((log[0].subject.as_str(), log[0].author.as_str()), ("Second | with \"signs\"", "Test"));
+        assert!(Fixture::empty().repo().log(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn between_lists_what_a_commit_changed() {
+        let fixture = Fixture::with(&[("a.txt", "a\n")]);
+        fixture.write("b.txt", "b\n");
+        fixture.commit("Second");
+        let repo = fixture.repo();
+        let log = repo.log(10).unwrap();
+        let paths = |changes: Vec<Change>| changes.into_iter().map(|c| c.path).collect::<Vec<_>>();
+        assert_eq!(paths(repo.between(None, &log[0].id).unwrap()), ["b.txt"]);
+        assert_eq!(paths(repo.between(None, &log[1].id).unwrap()), ["a.txt"]);
+        assert_eq!(paths(repo.between(Some(&log[1].id), &log[0].id).unwrap()), ["b.txt"]);
+    }
+}
