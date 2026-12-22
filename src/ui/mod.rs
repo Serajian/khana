@@ -816,6 +816,7 @@ impl Khana {
                 item().child(format!("Compared with: {base}"))
             }))
             .child(item().child(keymap))
+            .child(item().child(format!("Khana {}", update::VERSION)))
     }
 }
 
