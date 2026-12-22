@@ -46,7 +46,7 @@
 
 <h2 id="install">نصب</h2>
 
-برنامه را از [صفحه‌ی نسخه‌ها](https://github.com/Serajian/khana/releases) بگیرید. برای مک‌های Apple silicon و Intel و برای لینوکس به شکل AppImage و `tar.gz` ساخته می‌شود. وقتی نسخه‌ی تازه‌ای بیاید، خوانا خبر می‌دهد و با یک کلیک روی **Update** نصبش می‌کند.
+**[خوانا را برای سیستم خودتان دانلود کنید](https://serajian.github.io/khana/fa/#get).** نسخه‌های قبلی در [صفحه‌ی نسخه‌ها](https://github.com/Serajian/khana/releases) هستند. برای مک‌های Apple silicon و Intel و برای لینوکس به شکل AppImage و `tar.gz` ساخته می‌شود. وقتی نسخه‌ی تازه‌ای بیاید، خوانا خبر می‌دهد و با یک کلیک روی **Update** نصبش می‌کند.
 
 **برنامه امضا ندارد.** روی مک یک بار بازش کنید و بعد در **System Settings → Privacy & Security** دکمه‌ی **Open Anyway** را بزنید.
 

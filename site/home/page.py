@@ -1,4 +1,4 @@
-"""Fills page.html with the words of one language: page.py en|fa."""
+"""Fills page.html with the words of one language: page.py en|fa <version to download>."""
 import json
 import pathlib
 import sys
@@ -6,6 +6,7 @@ import sys
 here = pathlib.Path(__file__).parent
 language = sys.argv[1]
 words = json.loads((here / f"{language}.json").read_text(encoding="utf-8"))
+words["version"] = sys.argv[2]  # the last one, because other words may use it
 page = (here / "page.html").read_text(encoding="utf-8")
 for name, text in words.items():
     if isinstance(text, dict):

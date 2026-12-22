@@ -13,6 +13,9 @@ on:
       - ".github/workflows/pages.yml"
   pull_request:
     paths: *paths
+  # The download links name the newest version.
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -22,7 +25,19 @@ concurrency:
   group: pages-${{ github.ref }}
 
 jobs:
+  # A release runs on its tag, but only main may publish the website.
+  again:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
+
   build:
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -37,7 +52,7 @@ jobs:
 
   publish:
     needs: build
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'release'
     runs-on: ubuntu-latest
     permissions:
       pages: write

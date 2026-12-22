@@ -6,7 +6,7 @@ Khana is a desktop app for reading and reviewing code that Claude Code, Codex an
 
 ## Install
 
-Download the file for your system from the [releases page](https://github.com/Serajian/khana/releases). You can also [build it yourself](#build-it-yourself).
+Download the file for your system from [the website](../index.html#get). Older versions are on the [releases page](https://github.com/Serajian/khana/releases). You can also [build it yourself](#build-it-yourself).
 
 ### macOS
 

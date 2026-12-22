@@ -36,7 +36,7 @@ Khana writes to your repository only when you reject, restore, edit or commit. I
 
 ## Install
 
-Download the app from the [releases page](https://github.com/Serajian/khana/releases). There are builds for Macs with Apple silicon and Intel, and for Linux as AppImage and `tar.gz`. When there is a new version, Khana tells you and installs it with one press on **Update**.
+**[Download Khana](https://serajian.github.io/khana/#get)** for your system. Older versions are on the [releases page](https://github.com/Serajian/khana/releases). There are builds for Macs with Apple silicon and Intel, and for Linux as AppImage and `tar.gz`. When there is a new version, Khana tells you and installs it with one press on **Update**.
 
 > [!NOTE]
 > The apps are not signed. On a Mac, open Khana once, then allow it in **System Settings → Privacy & Security → Open Anyway**.

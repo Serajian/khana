@@ -6,7 +6,7 @@
 
 ## نصب
 
-فایل سیستم خودتان را از [صفحه‌ی نسخه‌ها](https://github.com/Serajian/khana/releases) بگیرید. می‌توانید [خودتان هم بسازید](#build-it-yourself).
+فایل سیستم خودتان را از [سایت](../fa/index.html#get) دانلود کنید. نسخه‌های قبلی در [صفحه‌ی نسخه‌ها](https://github.com/Serajian/khana/releases) هستند. می‌توانید [خودتان هم بسازید](#build-it-yourself).
 
 ### مک
 

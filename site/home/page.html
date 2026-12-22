@@ -116,10 +116,28 @@
 
 <section class="wrap get" id="get">
   <h2>{{get-title}}</h2>
-  <div class="actions">
-    <a class="button first" href="https://github.com/Serajian/khana/releases">{{get-download}}</a>
-    <a class="button" href="{{root}}{{guide}}start.html">{{get-how}}</a>
+  <p>{{get-version}}</p>
+  <div class="systems">
+    <div>
+      <h3>{{get-mac}}</h3>
+      <div class="actions">
+        <a class="button first" href="https://github.com/Serajian/khana/releases/download/v{{version}}/Khana-{{version}}-macos-aarch64.zip">{{get-silicon}}</a>
+        <a class="button" href="https://github.com/Serajian/khana/releases/download/v{{version}}/Khana-{{version}}-macos-x86_64.zip">Intel</a>
+      </div>
+      <p>{{get-mac-first}}</p>
+    </div>
+    <div>
+      <h3>{{get-linux}}</h3>
+      <div class="actions">
+        <a class="button first" href="https://github.com/Serajian/khana/releases/download/v{{version}}/Khana-{{version}}-x86_64.AppImage">x86_64</a>
+        <a class="button" href="https://github.com/Serajian/khana/releases/download/v{{version}}/Khana-{{version}}-aarch64.AppImage">ARM64</a>
+      </div>
+      <p>{{get-linux-first}}
+        <a href="https://github.com/Serajian/khana/releases/download/v{{version}}/khana-{{version}}-linux-x86_64.tar.gz">x86_64</a>{{get-comma}}
+        <a href="https://github.com/Serajian/khana/releases/download/v{{version}}/khana-{{version}}-linux-aarch64.tar.gz">ARM64</a></p>
+    </div>
   </div>
+  <p class="more"><a href="{{root}}{{guide}}start.html">{{get-how}}</a> <a href="https://github.com/Serajian/khana/releases">{{get-all}}</a></p>
   <p>{{get-build}}</p>
   <pre><code>git clone https://github.com/Serajian/khana
 cd khana

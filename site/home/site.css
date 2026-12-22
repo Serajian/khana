@@ -82,14 +82,22 @@ h2 { font-size: clamp(1.7rem, 3vw, 2.4rem); line-height: 1.12; letter-spacing: -
 .leave strong { display: block; margin-bottom: 6px; color: var(--strong); font-weight: 600; }
 
 .get { padding-block: 92px; }
-.get .actions { margin-block: 26px 30px; }
+.systems { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px 56px; margin-block: 38px 34px; }
+.systems h3 { color: var(--strong); font-size: 1.2rem; font-weight: 600; }
+.systems .actions { margin-block: 14px 18px; }
+.systems strong { color: var(--strong); font-weight: 600; }
+.systems code { font-size: .88em; white-space: nowrap; }
+/* Two Latin names in a Persian sentence keep the order of the sentence. */
+.systems a { unicode-bidi: isolate; }
+.get h2 + p { margin-top: 12px; }
+.get .more { display: flex; flex-wrap: wrap; gap: 8px 28px; margin-bottom: 44px; }
 .get pre { margin-top: 12px; overflow-x: auto; padding: 18px 22px; border: 1px solid var(--border); border-radius: 12px; background: var(--chrome); font-size: 14px; line-height: 1.8; direction: ltr; text-align: left; }
 .bottom { padding-block: 28px; border-top: 1px solid var(--border); background: var(--chrome); color: var(--muted); font-size: 14px; }
 .bottom .wrap { display: flex; flex-wrap: wrap; gap: 8px 26px; }
 .bottom span { margin-inline-end: auto; }
 
 @media (max-width: 940px) {
-  .hero, .part, .leave ul { grid-template-columns: minmax(0, 1fr); }
+  .hero, .part, .leave ul, .systems { grid-template-columns: minmax(0, 1fr); }
   .hero { gap: 44px; padding-block: 52px; }
   .part { gap: 26px; } .part:nth-child(even) > div { order: 0; }
   .parts { gap: 72px; padding-block: 72px; }
