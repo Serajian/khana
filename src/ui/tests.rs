@@ -1250,6 +1250,118 @@ fn the_changes_get_the_focus_first_and_close_after_that(cx: &mut TestAppContext)
     assert_eq!(screen.get(|khana| khana.side), None);
 }
 
+#[gpui::test]
+fn the_changes_key_brings_a_change_in_front(cx: &mut TestAppContext) {
+    with_both_sets(cx, |_, screen, key| {
+        // From a file without changes, with the panel closed and then open.
+        for side in [None, Some(Side::Changes), Some(Side::Git)] {
+            screen.act(|khana, cx| {
+                khana.side = side;
+                khana.pick("same.go", None, cx);
+                khana.set_view(View::Code, cx);
+            });
+            screen.keys(&key(Command::Changes));
+            assert_eq!(screen.file().as_deref(), Some("a.go"), "{side:?}");
+            assert_eq!(screen.get(|khana| khana.side), Some(Side::Changes));
+            assert_ne!(screen.get(|khana| khana.view), View::Code);
+            screen.keys("down");
+            assert_eq!(screen.file().as_deref(), Some("b.go"));
+        }
+        // The place in a review that has started stays.
+        screen.act(|khana, _| khana.side = None);
+        screen.keys(&key(Command::Changes));
+        assert_eq!(screen.file().as_deref(), Some("b.go"));
+        screen.keys("up");
+        assert_eq!(screen.file().as_deref(), Some("a.go"));
+        // Also out of the terminal and out of an edit.
+        screen.run(Command::Terminal);
+        assert!(screen.get(|khana| khana.bottom == Some(Bottom::Terminal)));
+        screen.keys(&key(Command::Changes));
+        screen.keys("down");
+        assert_eq!(screen.file().as_deref(), Some("b.go"));
+        screen.write();
+        screen.keys(&key(Command::Changes));
+        screen.keys("up");
+        assert_eq!(screen.file().as_deref(), Some("a.go"));
+        assert!(screen.get(|khana| khana.editing_here().is_none()));
+        // It does not close the list as long as something else is in front.
+        screen.act(|khana, cx| khana.pick("same.go", None, cx));
+        screen.keys(&key(Command::Changes));
+        assert_eq!(screen.file().as_deref(), Some("a.go"));
+        screen.keys(&key(Command::Changes));
+        assert_eq!(screen.get(|khana| khana.side), None);
+    });
+}
+
+#[gpui::test]
+fn the_arrow_keys_find_the_open_list(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.act(|khana, _| khana.side = Some(Side::Changes));
+    let shows = |screen: &Screen, file: &str| assert_eq!(screen.file().as_deref(), Some(file));
+    screen.keys("down");
+    shows(&screen, "b.go");
+    // After an edit and after the search.
+    screen.write();
+    screen.keys("escape");
+    screen.keys("up");
+    shows(&screen, "a.go");
+    screen.run(Command::Files);
+    screen.keys("down");
+    shows(&screen, "a.go");
+    screen.keys("escape");
+    screen.keys("down");
+    shows(&screen, "b.go");
+    // After a click on the button of the panel.
+    let button = gpui::point(px(35.), px(145.));
+    screen.cx.simulate_click(button, Modifiers::none());
+    assert_eq!(screen.get(|khana| khana.side), None);
+    screen.act(|khana, cx| khana.pick("same.go", None, cx));
+    screen.cx.simulate_click(button, Modifiers::none());
+    screen.settle();
+    assert_eq!(screen.get(|khana| khana.side), Some(Side::Changes));
+    shows(&screen, "a.go");
+    screen.keys("down");
+    shows(&screen, "b.go");
+    // Somebody who writes a message or reads the code keeps the keys.
+    screen.run(Command::Commit);
+    screen.keys("up");
+    shows(&screen, "b.go");
+    let khana = screen.khana.clone();
+    screen.cx.update(|window, cx| {
+        let code = khana.read(cx).code.clone();
+        window.focus(&gpui::Focusable::focus_handle(code.read(cx), cx), cx);
+    });
+    screen.keys("up");
+    shows(&screen, "b.go");
+    // The file tree works the same way.
+    screen.run(Command::Project);
+    screen.keys("home");
+    let at = |screen: &Screen| screen.get(|khana| khana.current().unwrap().focus.clone());
+    assert_eq!(at(&screen), "a.go");
+    screen.cx.update(|window, cx| window.focus(&khana.read(cx).focus.clone(), cx));
+    screen.keys("down");
+    assert_eq!(at(&screen), "b.go");
+}
+
+#[gpui::test]
+fn the_message_of_an_agent_leads_to_its_changes(cx: &mut TestAppContext) {
+    let (first, second, data) = (two_changes(), two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&first, &second], &data, cx);
+    screen.act(|khana, cx| khana.pick("same.go", None, cx));
+    let (first, second) = (root(&first), root(&second));
+    screen.act(|khana, cx| {
+        khana.go_project(&first, cx);
+        khana.side = None;
+        khana.toast = Some(second.clone());
+    });
+    screen.run(Command::News);
+    assert!(screen.get(|khana| khana.is_open(&second)));
+    assert_eq!(screen.file().as_deref(), Some("a.go"));
+    screen.keys("down");
+    assert_eq!(screen.file().as_deref(), Some("b.go"));
+}
+
 fn edit_file(screen: &mut Screen, path: &str) {
     let khana = screen.khana.clone();
     screen.cx.update(|window, cx| khana.update(cx, |khana, cx| khana.edit_file(path, window, cx)));

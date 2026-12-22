@@ -128,7 +128,7 @@ impl Khana {
         let side = |side: Side, name, shape, command| {
             let on = self.side == Some(side);
             let next = if on { None } else { Some(side) };
-            entry(name, shape, command, on, Rc::new(move |this, _, cx| this.show_side(next, cx)))
+            entry(name, shape, command, on, Rc::new(move |this, window, cx| this.turn_side(next, window, cx)))
         };
         let bottom = |bottom: Bottom, name, shape, command| {
             let on = self.bottom == Some(bottom);
@@ -376,7 +376,7 @@ impl Khana {
         cx.notify();
     }
 
-    fn tree_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn tree_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let press = &event.keystroke;
         if press.modifiers.modified() {
             return;
@@ -412,8 +412,41 @@ impl Khana {
         cx.notify();
     }
 
+    /// Opens or closes a panel for somebody who wants to work in it.
+    pub fn turn_side(&mut self, side: Option<Side>, window: &mut Window, cx: &mut Context<Self>) {
+        match side {
+            Some(Side::Changes) => self.go_changes(window, cx),
+            _ => self.show_side(side, cx),
+        }
+    }
+
+    /// The first change, as long as the file in front is not one.
+    pub fn change_to_open(&self) -> Option<String> {
+        let project = self.current().filter(|project| project.pull.is_none())?;
+        let changes = project.changes(self.settings.sort);
+        let open = changes.iter().any(|change| Some(&change.path) == project.shown.file.as_ref());
+        changes.first().filter(|_| !open).map(|change| change.path.clone())
+    }
+
+    /// Goes to the list of changes, with a change in front, so that the arrow keys go on from there.
+    pub fn go_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_side(Some(Side::Changes), cx);
+        window.focus(&self.changes_focus, cx);
+        if let Some(first) = self.change_to_open() {
+            self.pick_change(&first, cx);
+        } else {
+            self.settings_view_diff();
+            self.show_view(cx);
+        }
+        let Some(project) = self.current() else { return };
+        let mut changes = project.changes(self.settings.sort).into_iter();
+        if let Some(at) = changes.position(|change| Some(&change.path) == project.shown.file.as_ref()) {
+            self.changes_scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        }
+    }
+
     /// The keys of the list of changes.
-    fn changes_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn changes_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.modifiers.modified() {
             return;
         }

@@ -551,7 +551,7 @@ impl Khana {
             Command::News => {
                 let news = self.toast.clone().or_else(|| self.notes.first().map(|note| note.root.clone()));
                 if let Some(root) = news {
-                    self.review(&root, cx);
+                    self.review(&root, window, cx);
                 }
             }
             Command::Dismiss => self.dismiss(window, cx),
@@ -600,17 +600,17 @@ impl Khana {
                 let next = if self.side.is_some() { &self.tree_focus } else { &self.focus };
                 window.focus(next, cx);
             }
-            // The same goes for the list of changes.
-            Command::Changes
-                if self.side == Some(Side::Changes) && !self.changes_focus.is_focused(window) =>
-            {
-                window.focus(&self.changes_focus, cx);
-                cx.notify();
-            }
+            // The same goes for the list of changes, which also brings a change in front.
             Command::Changes => {
-                self.show_side(flip(Side::Changes, self.side), cx);
-                let next = if self.side.is_some() { &self.changes_focus } else { &self.focus };
-                window.focus(next, cx);
+                let there = self.side == Some(Side::Changes)
+                    && self.changes_focus.is_focused(window)
+                    && self.change_to_open().is_none();
+                if there {
+                    self.show_side(None, cx);
+                    window.focus(&self.focus, cx);
+                } else {
+                    self.go_changes(window, cx);
+                }
             }
             Command::Bookmarks => self.show_side(flip(Side::Bookmarks, self.side), cx),
             Command::NextTab | Command::PreviousTab => {
@@ -702,8 +702,30 @@ impl Khana {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.shift = None;
-        if event.keystroke.key == "escape" && self.popup.is_some() {
-            self.close_popup(window, cx);
+        let key = event.keystroke.key.as_str();
+        if self.popup.is_some() {
+            if key == "escape" {
+                self.close_popup(window, cx);
+            }
+            return;
+        }
+        // The arrow keys nobody has used are for the list in the open panel, wherever the last click was.
+        let writes = |it: &gpui::KeyContext| it.contains("Editor") || it.contains("Terminal");
+        let arrow = matches!(key, "up" | "down" | "home" | "end") && !event.keystroke.modifiers.modified();
+        let reading = self.current().is_none_or(|project| project.pull.is_some());
+        if !arrow || reading || window.context_stack().iter().any(writes) {
+            return;
+        }
+        match self.side {
+            Some(Side::Changes) => {
+                window.focus(&self.changes_focus, cx);
+                self.changes_key(event, window, cx);
+            }
+            Some(Side::Project) => {
+                window.focus(&self.tree_focus, cx);
+                self.tree_key(event, window, cx);
+            }
+            _ => {}
         }
     }
 

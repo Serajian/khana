@@ -5,7 +5,7 @@ use gpui::{AnyElement, Context, Div, IntoElement, Stateful, Window, div, prelude
 
 use super::bottom::TALL;
 use super::kit::{button, note, primary, shadow, tap, theme, tip};
-use super::{Command, Khana, Popup, Side, ago, counted};
+use super::{Command, Khana, Popup, ago, counted};
 use crate::theme::Theme;
 
 /// A message that lies over the window until somebody answers it.
@@ -72,7 +72,7 @@ impl Khana {
                     .child(
                         primary("news-open", "Review changes", t)
                             .tooltip(tip(self.hint("Go to this project", Command::News)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.review(&root, cx))),
+                            .on_click(cx.listener(move |this, _, window, cx| this.review(&root, window, cx))),
                     ),
             )
         });
@@ -99,9 +99,9 @@ impl Khana {
     }
 
     /// Goes to a project to look at what its agent did.
-    pub fn review(&mut self, root: &std::path::Path, cx: &mut Context<Self>) {
-        self.show_side(Some(Side::Changes), cx);
+    pub fn review(&mut self, root: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
         self.go_project(root, cx);
+        self.go_changes(window, cx);
     }
 
     pub fn popup_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -132,7 +132,7 @@ impl Khana {
                     .p(px(10.))
                     .rounded(px(8.))
                     .hover(|style| style.bg(t.sel))
-                    .on_click(cx.listener(move |this, _, _, cx| this.review(&root, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.review(&root, window, cx)))
                     .child(div().font_weight(gpui::FontWeight::MEDIUM).child(self.news(note)))
                     .child(div().text_size(px(12.)).text_color(t.muted).child(format!(
                         "{}, {}",

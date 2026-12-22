@@ -25,7 +25,7 @@ Tick **Viewed** when you are done with a file. If the agent edits it again, the 
 
 Files are sorted by folder, or by time with the newest edit first.
 
-The arrow keys go through the list, <kbd>Space</kbd> ticks a file and <kbd>Enter</kbd> edits it. A right-click on a file, here or in the Project panel, offers to edit it, tick it, copy its path or show it in its folder.
+The keys of **Changes** (<kbd>⌘0</kbd> on a Mac with JetBrains keys) open the first changed file, or stay with the one you were reading. From there the up and down arrows show the next file and the one before, <kbd>Space</kbd> ticks a file and <kbd>Enter</kbd> edits it. A right-click on a file, here or in the Project panel, offers to edit it, tick it, copy its path or show it in its folder.
 
 ## Compare with
 

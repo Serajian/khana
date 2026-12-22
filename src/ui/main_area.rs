@@ -7,7 +7,7 @@ use super::code::View;
 use super::header::with_key;
 use super::kit::{button, checkbox, icon_button, line, link, primary, segments, tap, theme, tip, zoom};
 use super::side::{file_name, status_color, status_letter};
-use super::{Command, Khana, Side, base_name};
+use super::{Command, Khana, base_name};
 use crate::core::document::Body;
 use crate::core::git::Status;
 use crate::core::review::Viewed;
@@ -426,7 +426,7 @@ impl Khana {
             std::rc::Rc::new(move |this, window, cx| this.run(command, window, cx))
         };
         let search = if keys.jetbrains() { "Search everywhere" } else { "Command palette" };
-        let show: super::Act = std::rc::Rc::new(|this, _, cx| this.show_side(Some(Side::Changes), cx));
+        let show: super::Act = std::rc::Rc::new(|this, window, cx| this.go_changes(window, cx));
         let buttons = vec![
             (search, keys.text(Command::Palette), run(Command::Palette)),
             ("Go to file", keys.text(Command::Files), run(Command::Files)),
