@@ -39,7 +39,7 @@ Khana writes to your repository only when you reject, restore, edit or commit. I
 **[Download Khana](https://serajian.github.io/khana/#get)** for your system. Older versions are on the [releases page](https://github.com/Serajian/khana/releases). There are builds for Macs with Apple silicon and Intel, and for Linux as AppImage and `tar.gz`. When there is a new version, Khana tells you and installs it with one press on **Update**.
 
 > [!NOTE]
-> The apps are not signed. On a Mac, open Khana once, then allow it in **System Settings → Privacy & Security → Open Anyway**.
+> The apps are not signed. On a Mac, open Khana once, press **Done**, then allow it in **System Settings → Privacy & Security → Open Anyway**.
 
 To build it yourself you need git, [Rust](https://rustup.rs) and, on a Mac, the Xcode command line tools. On Debian and Ubuntu run `packaging/linux-packages.sh` first.
 

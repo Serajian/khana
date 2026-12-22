@@ -1,5 +1,6 @@
 #!/bin/sh
-# Makes dist/Khana-<version>-macos-<arch>.zip. Usage: packaging/macos.sh [rust target]
+# Makes dist/Khana-<version>-macos-<arch>.dmg for people and .zip for the updates from inside Khana.
+# Usage: packaging/macos.sh [rust target]. Needs dmgbuild: pipx install dmgbuild==2.0.0
 set -eu
 cd "$(dirname "$0")/.."
 target=${1:-$(rustc -vV | sed -n 's/^host: //p')}
@@ -22,7 +23,9 @@ plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
-archive="dist/Khana-$version-macos-${target%%-*}.zip"
-rm -f "$archive"
-ditto -c -k --keepParent "$app" "$archive"
-ls -l "$archive"
+name="dist/Khana-$version-macos-${target%%-*}"
+rm -f "$name.zip" "$name.dmg"
+ditto -c -k --keepParent "$app" "$name.zip"
+dmgbuild -s packaging/disk.py -D app="$app" Khana "$name.dmg"
+hdiutil verify -quiet "$name.dmg"
+ls -l "$name".*
