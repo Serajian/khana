@@ -5,11 +5,11 @@ use std::rc::Rc;
 
 use gpui::accesskit::Role;
 use gpui::{
-    Context, FocusHandle, IntoElement, KeyDownEvent, Pixels, Point, SharedString, Window, anchored, div,
-    prelude::*, px,
+    Context, FocusHandle, IntoElement, KeyDownEvent, Pixels, Point, ScrollHandle, SharedString, Window,
+    anchored, div, prelude::*, px,
 };
 
-use super::kit::{icon, shadow, theme};
+use super::kit::{icon, line, shadow, theme};
 use super::{Act, Khana, Popup};
 use crate::core::workspace::Slot;
 use crate::icons::Icon;
@@ -26,6 +26,7 @@ pub struct Menu {
     items: Vec<Item>,
     index: usize,
     focus: FocusHandle,
+    scroll: ScrollHandle,
 }
 
 pub fn item(
@@ -53,7 +54,9 @@ impl Khana {
             move |window, cx| window.focus(&focus, cx)
         });
         let index = items.iter().position(|item| item.on).unwrap_or(0);
-        self.popup = Some(Popup::Menu(Menu { at, items, index, focus }));
+        let scroll = ScrollHandle::new();
+        scroll.scroll_to_item(index);
+        self.popup = Some(Popup::Menu(Menu { at, items, index, focus, scroll }));
         cx.notify();
     }
 
@@ -113,6 +116,9 @@ impl Khana {
             }
             _ => return,
         }
+        if let Some(Popup::Menu(menu)) = &self.popup {
+            menu.scroll.scroll_to_item(menu.index);
+        }
         cx.stop_propagation();
         cx.notify();
     }
@@ -128,6 +134,8 @@ impl Khana {
                 .flex()
                 .items_center()
                 .justify_between()
+                .flex_none()
+                .gap(px(8.))
                 .h(px(34.))
                 .px(px(10.))
                 .rounded(px(6.))
@@ -135,7 +143,7 @@ impl Khana {
                 .when(index == menu.index, |it| it.bg(t.sel))
                 .hover(|style| style.bg(t.sel))
                 .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)))
-                .child(item.label.clone())
+                .child(line(item.label.clone()))
                 .when(list && item.on, |it| it.child(icon(Icon::Check).text_color(t.accent)))
         });
         let menu_box = div()
@@ -148,7 +156,14 @@ impl Khana {
                 cx.stop_propagation();
             }))
             .occlude()
-            .w(px(232.))
+            .flex()
+            .flex_col()
+            // A repository can have more branches than the window has room for.
+            .max_h(px(420.))
+            .overflow_y_scroll()
+            .track_scroll(&menu.scroll)
+            .min_w(px(232.))
+            .max_w(px(440.))
             .p(px(6.))
             .border_1()
             .border_color(t.border)

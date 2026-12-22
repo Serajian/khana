@@ -301,7 +301,11 @@ impl Khana {
         }
         let Some(project) = self.current() else { return area };
         let Some(document) = project.front_document() else {
-            let about = project.pull.as_ref().map(|reading| format!("Reading {}…", reading.pull.name()));
+            let about =
+                project.pull.as_ref().map(|reading| match reading.ready && reading.changes.is_empty() {
+                    true => format!("Nothing is different from {}.", reading.into),
+                    false => format!("Reading {}…", reading.pull.name()),
+                });
             return area.items_center().justify_center().text_color(t.muted).children(about);
         };
         let about = match document.body {
@@ -318,7 +322,7 @@ impl Khana {
         }
         let heads = (self.view == View::Split).then(|| {
             let (before, after) = match &project.pull {
-                Some(reading) => (reading.pull.into.clone(), reading.pull.from.clone()),
+                Some(reading) => (reading.into.clone(), reading.pull.from.clone()),
                 None => (base_name(project.listing.base).to_string(), "files on disk".into()),
             };
             let head = |text: String| div().flex_1().px(px(16.)).py(px(6.)).child(text);

@@ -236,7 +236,7 @@ pub fn select(
         .bg(t.bg)
         .text_color(t.text)
         .text_size(px(13.))
-        .child(value.into())
+        .child(line(value))
         .child(icon(Icon::Down).text_color(t.muted))
 }
 

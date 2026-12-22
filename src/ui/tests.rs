@@ -746,6 +746,43 @@ fn a_pull_request_can_be_read_but_not_changed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_pull_request_is_compared_with_the_branch_the_user_picks(cx: &mut TestAppContext) {
+    let data = TempDir::new().unwrap();
+    let (project, server) = with_pull_request(&data);
+    server.git(&["branch", "halfway", "work"]);
+    server.write("last.go", "last\n");
+    server.commit("More work");
+    server.git(&["update-ref", "refs/pull/7/head", "HEAD"]);
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.act(|khana, cx| khana.show_side(Some(Side::Pulls), cx));
+    screen.wait("the list", |khana, _| khana.current().unwrap().pulls.ready);
+    let pull = screen.get(|khana| khana.current().unwrap().pulls.list[0].clone());
+    screen.act(|khana, cx| khana.open_pull(&pull, cx));
+    let ready = |khana: &Khana, _: &gpui::App| khana.current().unwrap().pull.as_ref().unwrap().ready;
+    let state = |khana: &Khana| {
+        let reading = khana.current().unwrap().pull.as_ref().unwrap();
+        let paths: Vec<_> = reading.changes.iter().map(|it| it.path.clone()).collect();
+        (reading.into.clone(), paths.join(" "))
+    };
+    screen.wait("the pull request", ready);
+    assert_eq!(screen.get(state), ("main".into(), "a.go last.go new.go".into()), "first with its own target");
+    let offered: Vec<_> = screen.get(|khana| {
+        khana.pull_bases(khana.current().unwrap()).iter().map(|it| (it.label.to_string(), it.on)).collect()
+    });
+    let offer = |label: &str, on| (label.to_string(), on);
+    assert_eq!(offered, [offer("main", true), offer("halfway", false), offer("work", false)]);
+
+    screen.act(|khana, cx| khana.compare_pull("halfway", cx));
+    screen.wait("the other branch", ready);
+    assert_eq!(screen.get(state), ("halfway".into(), "last.go".into()));
+    // Nothing is different, but the pull request stays open to pick again.
+    screen.act(|khana, cx| khana.compare_pull("work", cx));
+    screen.wait("the third branch", ready);
+    assert_eq!(screen.get(state), ("work".into(), "".into()));
+    assert!(screen.get(|khana| khana.notice.is_none()));
+}
+
+#[gpui::test]
 fn the_usage_names_what_needs_the_most(cx: &mut TestAppContext) {
     use super::usage::By;
     use crate::core::processes::{Group, Load};

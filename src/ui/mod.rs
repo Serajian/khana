@@ -597,11 +597,13 @@ impl Khana {
             .child(div().flex_1())
             .child(self.usage_button(cx))
             .children(git.map(|project| item().child(format!("Branch: {}", project.listing.scan.head))))
-            .children(
-                git.map(|project| {
-                    item().child(format!("Compared with: {}", base_name(project.listing.base)))
-                }),
-            )
+            .children(git.map(|project| {
+                let base = match &project.pull {
+                    Some(reading) => reading.into.clone(),
+                    None => base_name(project.listing.base).into(),
+                };
+                item().child(format!("Compared with: {base}"))
+            }))
             .child(item().child(keymap))
     }
 }

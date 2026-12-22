@@ -404,27 +404,29 @@ impl Repo {
         Ok(urls)
     }
 
-    /// What `head` on a server changes since it left the branch `into`. The commits go to Khana's
-    /// own folder, so nothing in the user's repository moves.
-    pub fn incoming(&self, url: &str, head: &str, into: &str) -> Result<Vec<Change>> {
-        let into = format!("refs/heads/{into}");
-        let server = |args: &[&str]| {
+    /// What `head` on a server changes since it left the branch `into`, and all branches it could be
+    /// compared with. The commits go to Khana's own folder, so nothing in the user's repository moves.
+    pub fn incoming(&self, url: &str, head: &str, into: &str) -> Result<(Vec<Change>, Vec<String>)> {
+        const BRANCHES: &str = "refs/heads/";
+        let branch = format!("{BRANCHES}{into}");
+        let server = |args: &[&str], what: &str| {
             let mut command = self.private();
             use_shell(&mut command);
             // Reading must not wait for an answer nobody can give.
-            command.env("GIT_TERMINAL_PROMPT", "0").args(args).args([url, head, &into]);
+            command.env("GIT_TERMINAL_PROMPT", "0").args(args).args([url, head, what]);
             self.run(&mut command)
         };
-        let list = String::from_utf8_lossy(&server(&["ls-remote"])?).into_owned();
+        let list = String::from_utf8_lossy(&server(&["ls-remote"], "refs/heads/*")?).into_owned();
+        let names = || list.lines().filter_map(|line| line.split_once('\t'));
         let id = |name: &str| {
-            let line = list.lines().filter_map(|line| line.split_once('\t')).find(|line| line.1 == name);
+            let line = names().find(|line| line.1 == name);
             line.map(|line| line.0.to_string()).with_context(|| format!("{url} has no {name}"))
         };
-        let (head_id, into_id) = (id(head)?, id(&into)?);
+        let (head_id, into_id) = (id(head)?, id(&branch)?);
         let here =
             |id: &str| self.run(self.private().args(["cat-file", "-e", &format!("{id}^{{commit}}")])).is_ok();
         if !here(&head_id) || !here(&into_id) {
-            server(&[
+            let fetch = [
                 "fetch",
                 "-q",
                 "--no-tags",
@@ -433,10 +435,15 @@ impl Repo {
                 "--no-write-fetch-head",
                 "--no-recurse-submodules",
                 "--refmap=",
-            ])?;
+            ];
+            server(&fetch, &branch)?;
         }
-        let base = self.run(self.private().args(["merge-base", &into_id, &head_id]))?;
-        self.between(Some(String::from_utf8_lossy(&base).trim()), &head_id)
+        let Ok(base) = self.run(self.private().args(["merge-base", &into_id, &head_id])) else {
+            bail!("It has no commit in common with {into}.");
+        };
+        let changes = self.between(Some(String::from_utf8_lossy(&base).trim()), &head_id)?;
+        let branches = names().filter_map(|line| line.1.strip_prefix(BRANCHES)).map(String::from);
+        Ok((changes, branches.collect()))
     }
 
     /// Brings the private index up to date with the working tree.
@@ -1034,7 +1041,8 @@ pub mod tests {
         let before = state();
         let repo = fixture.repo();
         assert_eq!(repo.remotes().unwrap(), [url]);
-        let changes = repo.incoming(url, "refs/pull/7/head", "main").unwrap();
+        let (changes, branches) = repo.incoming(url, "refs/pull/7/head", "main").unwrap();
+        assert_eq!(branches, ["main", "work"]);
         assert_eq!(changes.iter().map(|it| it.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
         let change = &changes[0];
         assert_eq!(repo.blob(change.new.as_ref().unwrap(), "a.txt").unwrap(), b"A\n");
@@ -1044,5 +1052,30 @@ pub mod tests {
         assert_eq!(fixture.git(&["status", "--porcelain"]), "");
         let error = repo.incoming(url, "refs/pull/8/head", "main").unwrap_err().to_string();
         assert!(error.contains("refs/pull/8/head"), "{error}");
+    }
+
+    #[test]
+    fn a_pull_request_can_be_compared_with_any_branch() {
+        let server = Fixture::with(&[("a.txt", "a\n")]);
+        server.git(&["checkout", "-q", "-b", "release"]);
+        server.write("b.txt", "b\n");
+        server.commit("On the release");
+        server.git(&["checkout", "-q", "-b", "work"]);
+        server.write("a.txt", "A\n");
+        server.commit("Work");
+        server.git(&["update-ref", "refs/pull/7/head", "HEAD"]);
+        server.git(&["checkout", "-q", "--orphan", "pages"]);
+        server.commit("Another story");
+        let fixture = Fixture::with(&[("mine.txt", "m\n")]);
+        let (repo, url) = (fixture.repo(), server.dir.path().to_str().unwrap());
+        let paths = |into: &str| -> Vec<String> {
+            let changes = repo.incoming(url, "refs/pull/7/head", into).unwrap().0;
+            changes.into_iter().map(|it| it.path).collect()
+        };
+        assert_eq!(paths("release"), ["a.txt"]);
+        assert_eq!(paths("main"), ["a.txt", "b.txt"]);
+        assert!(paths("work").is_empty());
+        let error = repo.incoming(url, "refs/pull/7/head", "pages").unwrap_err().to_string();
+        assert!(error.contains("pages"), "{error}");
     }
 }

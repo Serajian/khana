@@ -4,11 +4,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use anyhow::Context as _;
 use gpui::accesskit::Role;
-use gpui::{AnyElement, ClipboardItem, Context, Div, IntoElement, Task, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, ClipboardItem, Context, Div, IntoElement, Task, div, prelude::*, px};
 
 use super::code::Want;
-use super::kit::{button, icon_button, line, link, note, tap, theme, tip};
+use super::kit::{button, icon_button, line, link, note, select, tap, theme, tip};
+use super::menu::{Item, item};
+use super::project::Project;
 use super::side::{file_name, folder_name, status_color, status_letter};
 use super::{Command, Khana, Side, header::with_key};
 use crate::core::document::Document;
@@ -32,6 +35,12 @@ pub struct Pulls {
 /// A pull request in front of the user's own files.
 pub struct Reading {
     pub pull: Pull,
+    /// The branch it is compared with. At first the one it wants to go into.
+    pub into: String,
+    /// All branches on its server.
+    branches: Vec<String>,
+    /// Whether the changes are read.
+    pub ready: bool,
     pub changes: Vec<Change>,
     /// The change on screen.
     pub at: usize,
@@ -181,25 +190,42 @@ impl Khana {
         self.settings_view_diff();
         self.show_view(cx);
         let Some(project) = self.current_mut() else { return };
-        let Some(engine) = project.engine.clone() else { return };
-        let (root, asked) = (project.root.clone(), pull.clone());
+        project.pull = Some(Reading {
+            pull: pull.clone(),
+            into: String::new(),
+            branches: Vec::new(),
+            ready: false,
+            changes: Vec::new(),
+            at: 0,
+            document: None,
+            want: Want::Hunk(0),
+            _work: None,
+        });
+        self.compare_pull(&pull.into, cx);
+    }
+
+    /// Reads what the pull request in front changes against a branch of its server.
+    pub fn compare_pull(&mut self, into: &str, cx: &mut Context<Self>) {
+        let Some(project) = self.current_mut() else { return };
+        let (Some(engine), Some(reading)) = (project.engine.clone(), &mut project.pull) else { return };
+        (reading.into, reading.ready, reading.document) = (into.into(), false, None);
+        reading.changes.clear();
+        let (root, asked, into) = (project.root.clone(), reading.pull.clone(), into.to_string());
         let read = cx.background_spawn(async move {
-            let Some(repo) = engine.repo() else { return Ok(Vec::new()) };
-            repo.incoming(&asked.remote, &asked.head(), &asked.into)
+            let repo = engine.repo().context("This folder has no Git repository")?;
+            repo.incoming(&asked.remote, &asked.head(), &into)
         });
         let work = cx.spawn(async move |this, cx| {
             let changes = read.await;
             this.update(cx, |this, cx| {
                 let Some(project) = this.projects.get_mut(&root) else { return };
                 match (changes, &mut project.pull) {
-                    (Ok(changes), Some(reading)) if !changes.is_empty() => {
-                        reading.changes = changes;
+                    (Ok((changes, branches)), Some(reading)) => {
+                        (reading.changes, reading.branches, reading.ready) = (changes, branches, true);
                         this.read_pull_file(&root, 0, Want::Hunk(0), cx);
+                        cx.notify();
                     }
-                    (Ok(_), _) => {
-                        this.close_pull(&root, cx);
-                        this.fail("This pull request changes nothing in this project.", cx);
-                    }
+                    (Ok(_), None) => {}
                     (Err(error), _) => {
                         this.close_pull(&root, cx);
                         this.fail(format!("The pull request could not be read. {error:#}"), cx);
@@ -208,17 +234,25 @@ impl Khana {
             })
             .ok();
         });
-        project.pull = Some(Reading {
-            pull: pull.clone(),
-            changes: Vec::new(),
-            at: 0,
-            document: None,
-            want: Want::Hunk(0),
-            _work: Some(work),
-        });
+        reading._work = Some(work);
         self.code.update(cx, |code, cx| code.show(None, None, cx));
         self.show_problems(cx);
         cx.notify();
+    }
+
+    /// What a pull request can be compared with, its own target first.
+    pub fn pull_bases(&self, project: &Project) -> Vec<Item> {
+        let Some(reading) = &project.pull else { return Vec::new() };
+        let mut names: Vec<&String> = reading.branches.iter().collect();
+        names.sort_by_key(|name| **name != reading.pull.into);
+        let choice = |name: &String| {
+            let into = name.clone();
+            Item {
+                on: *name == reading.into,
+                ..item(name.clone(), move |this, _, cx| this.compare_pull(&into, cx))
+            }
+        };
+        names.into_iter().map(choice).collect()
     }
 
     /// Goes back to the user's own files.
@@ -481,7 +515,25 @@ impl Khana {
             .flex_col()
             .pt(px(2.))
             .pb(px(6.))
-            .when(reading.changes.is_empty(), |it| it.child(note("Reading its changes…", t)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .child(div().text_size(px(12.)).text_color(t.muted).child("Compare with"))
+                    .child(select("pull-base", "Compare with", reading.into.clone(), t).on_click(
+                        cx.listener(|this, event: &ClickEvent, window, cx| {
+                            let items = this.current().map(|it| this.pull_bases(it)).unwrap_or_default();
+                            this.open_menu(event.position(), items, window, cx);
+                        }),
+                    )),
+            )
+            .when(!reading.ready, |it| it.child(note("Reading its changes…", t)))
+            .when(reading.ready && reading.changes.is_empty(), |it| {
+                it.child(note(format!("Nothing is different from {}.", reading.into), t))
+            })
             .children(rows.collect::<Vec<_>>())
             .when(rest > 0, |it| it.child(note(format!("and {rest} more"), t)))
     }
