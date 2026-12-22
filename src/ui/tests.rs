@@ -933,6 +933,22 @@ fn a_pull_request_is_compared_with_the_branch_the_user_picks(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn the_menu_looks_for_a_new_version_and_installs_nothing(cx: &mut TestAppContext) {
+    let action = super::menus()[0].items.iter().find_map(|item| match item {
+        gpui::MenuItem::Action { name, action, .. } if name == "Check for Updates…" => {
+            Some(action.boxed_clone())
+        }
+        _ => None,
+    });
+    // The command for updates would install one that has been found.
+    assert!(action.unwrap().partial_eq(&super::LookForUpdate));
+    let data = TempDir::new().unwrap();
+    let mut screen = Screen::open(&data, cx);
+    screen.cx.dispatch_action(super::LookForUpdate);
+    assert!(screen.get(|khana| khana.notice.as_ref().unwrap().contains("built this Khana yourself")));
+}
+
+#[gpui::test]
 fn a_new_version_is_offered_and_never_forced(cx: &mut TestAppContext) {
     use super::updates::Step;
     use crate::core::update::{Place, tests::release};
@@ -961,12 +977,29 @@ fn a_new_version_is_offered_and_never_forced(cx: &mut TestAppContext) {
     assert_eq!(fs::read_to_string(&image).unwrap(), "old");
 
     // `Later` is kept for a day, also when Khana starts again.
-    screen.act(|khana, cx| khana.forget_update(cx));
+    let open = |khana: &Khana| khana.update.as_ref().map(|it| !it.later);
+    assert_eq!(screen.get(open), Some(true));
+    screen.act(|khana, _| khana.notice = None);
+    screen.run(Command::Dismiss);
+    assert_eq!(screen.get(open), Some(false), "the message is closed and the status bar still tells");
     drop(screen);
     let mut screen = Screen::open(&data, cx);
     let place = Place::Image(image);
     screen.act(|khana, _| khana.place = Some(place));
+    assert_eq!(screen.get(open), Some(false));
     assert!(!screen.get(|khana| khana.update_is_due()));
+    // Who asks gets the message again, and so does everybody a day later.
+    for asked in [true, false] {
+        screen.act(|khana, cx| khana.found_update(Ok(Some(release(b"new"))), asked, cx));
+        assert_eq!(screen.get(open), Some(true));
+        screen.run(Command::Dismiss);
+    }
+    // The status bar starts what it says.
+    screen.run(Command::Update);
+    screen.wait("the end of the download", |khana, _| khana.notice.is_some());
+    assert_eq!(screen.get(open), Some(true));
+    screen.act(|khana, _| khana.notice = None);
+    screen.run(Command::Dismiss);
     screen.act(|khana, _| khana.looked = Some(std::time::SystemTime::now() - Duration::from_secs(25 * 3600)));
     assert!(screen.get(|khana| khana.update_is_due()));
     // The clock was wrong when it asked last.

@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::Result;
 use gpui::{Context, IntoElement, Window, div, prelude::*, px};
 
-use super::kit::{button, link, primary, theme, tip};
+use super::kit::{button, dot, link, primary, tap, theme, tip};
 use super::notices::card;
 use super::{Command, Khana};
 use crate::core::update::{Release, VERSION, install, newest};
@@ -16,8 +16,10 @@ const LOOK: Duration = Duration::from_secs(3600);
 
 /// A newer Khana, and how far it has come.
 pub struct Update {
-    release: Release,
+    pub release: Release,
     pub step: Step,
+    /// The user has closed the message, so only the status bar tells about it.
+    pub later: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,13 +52,18 @@ impl Khana {
         let long_ago = |time: SystemTime| time.elapsed().map_or(true, |it| it >= DAY);
         self.place.is_some()
             && self.settings.updates
-            && self.update.is_none()
+            && self.update.as_ref().is_none_or(|it| it.later && it.step == Step::Offered)
             && self.looked.is_none_or(long_ago)
     }
 
     /// `asked`: the user wants to know now, so every answer is shown.
     pub fn look_for_update(&mut self, asked: bool, cx: &mut Context<Self>) {
-        let Some(place) = self.place.clone() else { return };
+        let Some(place) = self.place.clone() else {
+            if asked {
+                self.fail("You have built this Khana yourself, so it does not look for new versions.", cx);
+            }
+            return;
+        };
         let look = cx.background_spawn(async move { newest(&place) });
         cx.spawn(async move |this, cx| {
             let found = look.await;
@@ -78,14 +85,16 @@ impl Khana {
         }
         // One that is on its way or installed already stays.
         if self.update.as_ref().is_none_or(|it| it.step == Step::Offered) {
-            self.update = release.map(|release| Update { release, step: Step::Offered });
+            self.update = release.map(|release| Update { release, step: Step::Offered, later: false });
+        } else if asked && let Some(update) = &mut self.update {
+            update.later = false;
         }
         cx.notify();
     }
 
     pub fn start_update(&mut self, cx: &mut Context<Self>) {
         let (Some(update), Some(place)) = (&mut self.update, self.place.clone()) else { return };
-        update.step = Step::Installing;
+        (update.step, update.later) = (Step::Installing, false);
         let release = update.release.clone();
         let work = cx.background_spawn(async move { install(&place, &release) });
         cx.spawn(async move |this, cx| {
@@ -111,9 +120,6 @@ impl Khana {
     /// Goes one step on: look for a new version, install it, start it.
     pub fn run_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.update.as_ref().map(|update| update.step) {
-            None if self.place.is_none() => {
-                self.fail("You have built this Khana yourself, so it does not look for new versions.", cx)
-            }
             None => self.look_for_update(true, cx),
             Some(Step::Offered) => self.start_update(cx),
             Some(Step::Installing) => {}
@@ -122,13 +128,41 @@ impl Khana {
     }
 
     /// Closes the message about a new version. Says whether there was one to close.
-    pub fn put_off_update(&mut self) -> bool {
-        self.update.take_if(|update| update.step != Step::Installing).is_some()
+    pub fn put_off_update(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(update) = self.update.as_mut().filter(|it| !it.later && it.step != Step::Installing) else {
+            return false;
+        };
+        update.later = true;
+        self.remember(cx);
+        cx.notify();
+        true
     }
 
-    pub fn forget_update(&mut self, cx: &mut Context<Self>) {
-        self.update = None;
-        cx.notify();
+    /// A new version in the status bar. It stays there when the message is closed.
+    pub fn update_status(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let t = theme(cx);
+        self.place.as_ref()?;
+        let update = self.update.as_ref()?;
+        let version = &update.release.version;
+        let (label, about) = match update.step {
+            Step::Offered => (format!("Update to Khana {version}"), "Install the new version"),
+            Step::Installing => (format!("Getting Khana {version}…"), "You can go on working"),
+            Step::Installed => (format!("Restart for Khana {version}"), "Start the new version"),
+        };
+        Some(
+            tap("update-status", label.clone(), t)
+                .flex_none()
+                .gap(px(6.))
+                .h(px(24.))
+                .px(px(9.))
+                .rounded(px(6.))
+                .hover(|style| style.bg(t.sel))
+                .text_color(t.strong)
+                .tooltip(tip(self.hint(about, Command::Update)))
+                .on_click(cx.listener(|this, _, window, cx| this.run_update(window, cx)))
+                .child(dot(7., t.accent))
+                .child(label),
+        )
     }
 
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -142,7 +176,7 @@ impl Khana {
 
     pub fn update_card(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let t = theme(cx);
-        let update = self.update.as_ref()?;
+        let update = self.update.as_ref().filter(|update| !update.later)?;
         let version = &update.release.version;
         let (title, about) = match update.step {
             Step::Offered => (format!("Khana {version} is here"), format!("You have {VERSION}.")),
@@ -155,7 +189,9 @@ impl Khana {
         let later = |label: &'static str| {
             button("update-later", label, t)
                 .tooltip(tip(self.hint("Close this message", Command::Dismiss)))
-                .on_click(cx.listener(|this, _, _, cx| this.forget_update(cx)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.put_off_update(cx);
+                }))
         };
         let buttons = div().flex().items_center().gap(px(8.)).justify_end();
         let buttons = match update.step {

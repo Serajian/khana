@@ -49,7 +49,13 @@ VK_ICD_FILENAMES=/none ./Khana-*.AppImage
 
 ### Updates
 
-When there is a new version, Khana tells you in the corner of the window. Press **Update**, go on working, and press **Restart** when it suits you. You can [switch this off](settings.md#updates).
+Once a day Khana looks for a new version. When there is one, it tells you in the corner of the window. Press **Update**, go on working, and press **Restart** when it suits you. You can [switch this off](settings.md#updates).
+
+![The message about a new version in the corner, and the same news in the status bar](../assets/images/update.webp)
+
+**Later** closes the message for a day. The status bar at the bottom goes on showing the new version, and a click on it installs it.
+
+To look right now, choose **Khana → Check for Updates…** in the menu bar of a Mac, or **Check now** in the settings.
 
 If macOS does not let Khana replace itself, allow it under **Privacy & Security → App Management**, or put the new version in its place by hand.
 

@@ -284,7 +284,7 @@ fn shots() {
     });
     studio.shot("update");
     studio.act(|khana, _, cx| {
-        khana.forget_update(cx);
+        khana.update = None;
         khana.popup = Some(Popup::Bell);
         cx.notify();
     });
