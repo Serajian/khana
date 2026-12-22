@@ -53,7 +53,7 @@ Once a day Khana looks for a new version. When there is one, it tells you in the
 
 ![The message about a new version in the corner, and the same news in the status bar](../assets/images/update.webp)
 
-**Later** closes the message for a day. The status bar at the bottom goes on showing the new version, and a click on it installs it.
+**Later** closes the message for a day. The status bar at the bottom goes on showing the new version, and a click on it installs it. The version you have is at the right end of the same bar.
 
 To look right now, choose **Khana → Check for Updates…** in the menu bar of a Mac, or **Check now** in the settings.
 
