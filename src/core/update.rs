@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -36,7 +37,7 @@ pub enum Place {
     Folder(PathBuf),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Release {
     pub version: String,
     /// The page that tells what is new.
@@ -44,6 +45,19 @@ pub struct Release {
     /// The address of the file for this computer.
     file: String,
     sha256: String,
+}
+
+impl Release {
+    /// Whether this is still news. The user can have installed it by hand.
+    pub fn is_newer(&self) -> bool {
+        newer(&self.version, VERSION).unwrap_or(false)
+    }
+}
+
+fn newer(version: &str, own: &str) -> Result<bool> {
+    let number =
+        |text: &str| -> Result<Vec<u64>> { Ok(text.split('.').map(str::parse).collect::<Result<_, _>>()?) };
+    Ok(number(version)? > number(own)?)
 }
 
 /// Where the running Khana is installed.
@@ -76,9 +90,7 @@ fn read(answer: &str, place: &Place, own: &str) -> Result<Option<Release>> {
     let answer: Value = serde_json::from_str(answer)?;
     let tag = answer["tag_name"].as_str().context("the answer has no version")?;
     let version = tag.trim_start_matches('v');
-    let number =
-        |text: &str| -> Result<Vec<u64>> { Ok(text.split('.').map(str::parse).collect::<Result<_, _>>()?) };
-    if number(version)? <= number(own)? {
+    if !newer(version, own)? {
         return Ok(None);
     }
     let name = match place {
@@ -313,7 +325,7 @@ pub mod tests {
     /// Nobody answers at its address.
     pub fn release(archive: &[u8]) -> Release {
         let sha256 = fingerprint(archive);
-        Release { version: "0.2.0".into(), page: String::new(), file: "https://127.0.0.1:1/".into(), sha256 }
+        Release { version: "1.0.0".into(), page: String::new(), file: "https://127.0.0.1:1/".into(), sha256 }
     }
 
     fn says(program: &Path) -> String {
@@ -333,7 +345,7 @@ pub mod tests {
     #[test]
     fn an_appimage_is_replaced_only_by_what_was_promised() {
         let folder = tempfile::tempdir().unwrap();
-        let (old, new) = (folder.path().join("My Khana.AppImage"), script("0.2.0").into_bytes());
+        let (old, new) = (folder.path().join("My Khana.AppImage"), script("1.0.0").into_bytes());
         program(&old, &script("0.1.0"));
         let good = release(&new);
         let place = Place::Image(old.clone());
@@ -342,7 +354,7 @@ pub mod tests {
         assert!(put(&place, &new, &Release { version: "0.3.0".into(), ..good.clone() }).is_err());
         assert_eq!(says(&old), "khana 0.1.0\n");
         put(&place, &new, &good).unwrap();
-        assert_eq!(says(&old), "khana 0.2.0\n");
+        assert_eq!(says(&old), "khana 1.0.0\n");
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1, "nothing is left behind");
     }
 
@@ -352,14 +364,14 @@ pub mod tests {
         program(&home.path().join("bin/khana"), &script("0.1.0"));
         fs::create_dir_all(home.path().join("share/licenses/khana")).unwrap();
         fs::write(home.path().join("share/mine"), "mine").unwrap();
-        let top = new.path().join("khana-0.2.0-linux-x");
-        program(&top.join("bin/khana"), &script("0.2.0"));
+        let top = new.path().join("khana-1.0.0-linux-x");
+        program(&top.join("bin/khana"), &script("1.0.0"));
         fs::create_dir_all(top.join("share/icons")).unwrap();
         fs::write(top.join("share/icons/khana.png"), "new icon").unwrap();
-        pack(&new, "tar", &["-czf", "a.tar.gz", "khana-0.2.0-linux-x"]);
+        pack(&new, "tar", &["-czf", "a.tar.gz", "khana-1.0.0-linux-x"]);
         let archive = fs::read(new.path().join("a.tar.gz")).unwrap();
         put(&Place::Folder(home.path().into()), &archive, &release(&archive)).unwrap();
-        assert_eq!(says(&home.path().join("bin/khana")), "khana 0.2.0\n");
+        assert_eq!(says(&home.path().join("bin/khana")), "khana 1.0.0\n");
         assert_eq!(fs::read_to_string(home.path().join("share/icons/khana.png")).unwrap(), "new icon");
         assert_eq!(fs::read_to_string(home.path().join("share/mine")).unwrap(), "mine");
         assert_eq!(fs::read_dir(home.path()).unwrap().count(), 2, "nothing is left behind");
@@ -372,7 +384,7 @@ pub mod tests {
         let app = home.path().join("Khana.app");
         program(&app.join("Contents/MacOS/khana"), &script("0.1.0"));
         fs::write(app.join("Contents/old"), "").unwrap();
-        program(&new.path().join("Khana.app/Contents/MacOS/khana"), &script("0.2.0"));
+        program(&new.path().join("Khana.app/Contents/MacOS/khana"), &script("1.0.0"));
         pack(&new, "ditto", &["-c", "-k", "--keepParent", "Khana.app", "a.zip"]);
         let archive = fs::read(new.path().join("a.zip")).unwrap();
         let place = Place::App(app.clone());
@@ -383,7 +395,7 @@ pub mod tests {
         assert!(error.to_string().contains("App Management"), "{error}");
         assert_eq!(says(&app.join("Contents/MacOS/khana")), "khana 0.1.0\n");
         put(&place, &archive, &release(&archive)).unwrap();
-        assert_eq!(says(&app.join("Contents/MacOS/khana")), "khana 0.2.0\n");
+        assert_eq!(says(&app.join("Contents/MacOS/khana")), "khana 1.0.0\n");
         assert!(!app.join("Contents/old").exists());
         // The old one still runs, so it goes only with the next start.
         assert_eq!(fs::read_dir(home.path()).unwrap().count(), 2);

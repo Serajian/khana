@@ -44,11 +44,11 @@ use self::editor::Editor;
 use self::kit::{CODE_SIZE, Look, UI_FONT, theme};
 use self::project::{Project, Shown, Sort};
 use self::servers::Helper;
-use self::updates::Update;
+use self::updates::{Step, Update};
 use crate::core::instance::First;
 use crate::core::processes::{Monitor, Sample};
 use crate::core::store;
-use crate::core::update::{self, Place};
+use crate::core::update::{self, Place, Release};
 use crate::core::workspace::Workspace;
 use crate::keymap::{COMMANDS, Command, DOUBLE_SHIFT, Keymap, Keys};
 use crate::theme::ThemeId;
@@ -60,7 +60,7 @@ const LOOK: Duration = Duration::from_secs(3);
 /// Wait this long before writing the session, so scrolling does not write a file each time.
 const REMEMBER: Duration = Duration::from_millis(600);
 
-actions!(khana, [Quit, FocusNext, FocusPrevious, Minimize, Zoom]);
+actions!(khana, [Quit, FocusNext, FocusPrevious, Minimize, Zoom, LookForUpdate]);
 
 /// Runs a command of the keymap.
 #[derive(Clone, PartialEq, Action)]
@@ -149,6 +149,8 @@ struct Session {
     window: Option<[f32; 4]>,
     /// When Khana has asked for a newer version last.
     looked: Option<SystemTime>,
+    /// The newer version it has found, which is not installed yet.
+    newer: Option<Release>,
 }
 
 impl Default for Session {
@@ -162,6 +164,7 @@ impl Default for Session {
             dismissed: HashSet::new(),
             window: None,
             looked: None,
+            newer: None,
         }
     }
 }
@@ -328,7 +331,11 @@ impl Khana {
             shift: None,
             window: session.window,
             place: update::place().filter(|_| live),
-            update: None,
+            update: session.newer.filter(Release::is_newer).map(|release| Update {
+                release,
+                step: Step::Offered,
+                later: true,
+            }),
             looked: session.looked,
             saving: None,
             _subscriptions,
@@ -419,6 +426,7 @@ impl Khana {
             dismissed: self.dismissed.clone(),
             window: self.window,
             looked: self.looked,
+            newer: self.update.as_ref().filter(|it| it.step == Step::Offered).map(|it| it.release.clone()),
         };
         if let Err(error) = store::save(&self.data.join("session.json"), &session) {
             self.fail(format!("The session was not saved: {error:#}"), cx);
@@ -662,7 +670,7 @@ impl Khana {
             return self.close_popup(window, cx);
         }
         cx.notify();
-        if self.notice.take().is_some() || self.toast.take().is_some() || self.put_off_update() {
+        if self.notice.take().is_some() || self.toast.take().is_some() || self.put_off_update(cx) {
             return;
         }
         // Then the key is for somebody else.
@@ -797,6 +805,7 @@ impl Khana {
                 it.child(item().child(format!("{first} pressed, waiting for the next key")))
             })
             .child(div().flex_1())
+            .children(self.update_status(cx))
             .child(self.usage_button(cx))
             .children(git.map(|project| item().child(format!("Branch: {}", project.listing.scan.head))))
             .children(git.map(|project| {
@@ -872,6 +881,7 @@ impl Render for Khana {
             }))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
+            .on_action(cx.listener(|this, _: &LookForUpdate, _, cx| this.look_for_update(true, cx)))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
             .on_key_down(cx.listener(Self::key))
@@ -1014,6 +1024,9 @@ fn menus() -> Vec<Menu> {
     use editor::{Copy, Cut, Paste, Redo, SelectAll, Undo};
     vec![
         Menu::new("Khana").items([
+            // Not the command for updates, because that one also installs.
+            MenuItem::action("Check for Updates…", LookForUpdate),
+            MenuItem::separator(),
             MenuItem::action("Settings…", Run(Command::Settings)),
             MenuItem::separator(),
             MenuItem::action("Quit Khana", Quit),
