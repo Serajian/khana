@@ -489,15 +489,18 @@ while read -r _ length; do
 done
 "#;
 
+pub fn program(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 #[gpui::test]
 fn the_language_server_reports_problems_and_finds_definitions(cx: &mut TestAppContext) {
-    use std::os::unix::fs::PermissionsExt;
     let project = two_changes();
     let data = TempDir::new().unwrap();
-    let program = data.path().join("servers/bin/gopls");
-    fs::create_dir_all(program.parent().unwrap()).unwrap();
-    fs::write(&program, FAKE_SERVER).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    program(&data.path().join("servers/bin/gopls"), FAKE_SERVER);
     let mut screen = Screen::with(&[&project], &data, cx);
     screen.act(|khana, cx| khana.choose_server(cx));
     // Both changed files are checked, not only the one in front.
@@ -589,4 +592,154 @@ fn a_running_program_is_not_ended_without_a_question(cx: &mut TestAppContext) {
     screen.cx.simulate_prompt_answer("Stop it");
     screen.settle();
     assert!(screen.get(|khana| khana.projects.is_empty()));
+}
+
+#[gpui::test]
+fn the_git_panel_knows_the_branches_and_what_a_commit_changed(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    project.git(&["branch", "old"]);
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.run(Command::Git);
+    let history = |screen: &Screen| {
+        screen.get(|khana| {
+            let history = khana.current().unwrap().history.as_ref().unwrap();
+            let names: Vec<_> = history.branches.iter().map(|it| it.name.clone()).collect();
+            let commits: Vec<_> = history.commits.iter().map(|it| it.subject.clone()).collect();
+            (names.join(" "), commits.join(" "), history.open.clone().map(|it| it.1.join(" ")))
+        })
+    };
+    assert_eq!(history(&screen), ("main old".into(), "First".into(), None));
+    let id = project.git(&["rev-parse", "HEAD"]);
+    screen.act(|khana, cx| khana.open_commit(&id, cx));
+    assert_eq!(history(&screen).2.as_deref(), Some("a.go b.go same.go"));
+    screen.act(|khana, cx| khana.open_commit(&id, cx));
+    assert_eq!(history(&screen).2, None);
+    // A commit from the outside shows up, too.
+    project.commit("Second");
+    let root = root(&project);
+    screen.act(|khana, cx| khana.saw(&root, vec![Event::Git], cx));
+    assert_eq!(history(&screen).1, "Second First");
+}
+
+/// A project whose pull request 7 changes `a.go` twice and `new.go`. Its server is another folder.
+fn with_pull_request(data: &TempDir) -> (Fixture, Fixture) {
+    let server = Fixture::with(&[("a.go", &text(60, &[]))]);
+    let project = Fixture::empty();
+    project.git(&["pull", "-q", server.dir.path().to_str().unwrap(), "main"]);
+    server.git(&["checkout", "-q", "-b", "work"]);
+    server.write("a.go", text(60, &[5, 40]));
+    server.write("new.go", "new\n");
+    server.commit("Work");
+    server.git(&["update-ref", "refs/pull/7/head", "HEAD"]);
+    let ssh = data.path().join("ssh");
+    program(&ssh, &format!("#!/bin/sh\nexec git upload-pack '{}'\n", server.dir.path().display()));
+    project.git(&["config", "core.sshCommand", ssh.to_str().unwrap()]);
+    project.git(&["config", "ssh.variant", "ssh"]);
+    project.git(&["remote", "add", "origin", "git@github.com:o/r.git"]);
+    let answer = r#"[{"number":7,"title":"Work","html_url":"https://github.com/o/r/pull/7","head":{"ref":"work"},"base":{"ref":"main"}}]"#;
+    let tools = data.path().join("servers");
+    program(&tools.join("gh"), &format!("#!/bin/sh\n[ \"$1\" = auth ] || echo '{answer}'\n"));
+    program(&tools.join("glab"), "#!/bin/sh\nexit 1\n");
+    (project, server)
+}
+
+#[gpui::test]
+fn a_pull_request_can_be_read_but_not_changed(cx: &mut TestAppContext) {
+    let data = TempDir::new().unwrap();
+    let (project, _server) = with_pull_request(&data);
+    project.write("a.go", text(60, &[1, 2, 3]));
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.act(|khana, cx| khana.show_side(Some(Side::Pulls), cx));
+    screen.wait("the list", |khana, _| khana.current().unwrap().pulls.ready);
+    let pull = screen.get(|khana| khana.current().unwrap().pulls.list[0].clone());
+    assert_eq!(pull.about(), "GitHub #7, work into main");
+
+    screen.act(|khana, cx| khana.open_pull(&pull, cx));
+    let front = |khana: &Khana| {
+        let document = khana.current().unwrap().front_document()?;
+        Some((document.path.clone(), document.hunks.len()))
+    };
+    screen.wait("the pull request", |khana, _| front(khana).is_some());
+    assert_eq!(screen.get(front), Some(("a.go".into(), 2)));
+    screen.act(|khana, cx| khana.resolve(false, cx));
+    screen.run(Command::Viewed);
+    screen.run(Command::Bookmark);
+    assert_eq!(disk(&project, "a.go"), text(60, &[1, 2, 3]));
+    assert_eq!(screen.get(|khana| khana.current().unwrap().viewed("a.go")), Viewed::No);
+    assert!(screen.get(|khana| khana.current().unwrap().shown.marks.is_empty()));
+
+    // The steps stay inside of it, and an edit of the same file does not push it away.
+    screen.keys("f7");
+    assert_eq!((screen.get(front).unwrap().0, screen.hunk()), ("a.go".into(), 1));
+    screen.edit(&project, "a.go", &text(60, &[1]));
+    assert_eq!(screen.get(front), Some(("a.go".into(), 2)));
+    screen.keys("f7");
+    screen.wait("the next file", |khana, _| front(khana).is_some_and(|it| it.0 == "new.go"));
+    screen.keys("shift-f7");
+    screen.wait("the file before", |khana, _| front(khana).is_some_and(|it| it.0 == "a.go"));
+    assert_eq!(screen.hunk(), 1);
+
+    screen.act(|khana, cx| khana.pick("a.go", None, cx));
+    assert!(screen.get(|khana| khana.current().unwrap().pull.is_none()));
+    assert_eq!(screen.hunks(), 1, "this is the file on disk again");
+}
+
+#[gpui::test]
+fn the_usage_names_what_needs_the_most(cx: &mut TestAppContext) {
+    use super::usage::By;
+    use crate::core::processes::{Group, Load};
+    let (one, two, data) = (two_changes(), two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&one, &two], &data, cx);
+    let (first, second) = (root(&one), root(&two));
+    screen.run(Command::Terminal);
+    let about = |screen: &Screen, by: By| {
+        screen.khana.read_with(&screen.cx, |khana, cx| {
+            let owners = khana.owners(by, cx);
+            let rows: Vec<_> = owners.iter().map(|it| (it.root.clone(), it.parts.len())).collect();
+            (rows, super::usage::story(&owners, by))
+        })
+    };
+    let load = |megabytes: u64, cpu: f32| Load { memory: megabytes << 20, cpu };
+    screen.act(|khana, cx| {
+        let pid = khana.projects[&second].terminal.as_ref().unwrap().read(cx).session.pid;
+        khana.sample.app = load(96, 5.);
+        khana.sample.groups.insert(pid, Group { load: load(412, 3.6), runs: Some("npm run dev".into()) });
+    });
+    let name = second.file_name().unwrap().to_str().unwrap();
+    let rows = vec![(Some(second.clone()), 1), (None, 0), (Some(first.clone()), 0)];
+    let story = format!("{name} uses the most memory, 412 MB, for npm run dev.");
+    assert_eq!(about(&screen, By::Memory), (rows, story));
+    let (rows, story) = about(&screen, By::Cpu);
+    assert_eq!((rows[0].0.clone(), story), (None, "Khana uses the most CPU, 5.0%.".to_string()));
+
+    screen.act(|khana, cx| khana.end_terminal(&second, cx));
+    assert_eq!(about(&screen, By::Memory).1, "Khana uses the most memory, 96 MB.");
+}
+
+#[gpui::test]
+fn an_edit_is_still_there_after_looking_at_another_file(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    let khana = screen.khana.clone();
+    let start = |window: &mut gpui::Window, cx: &mut gpui::App| {
+        khana.update(cx, |khana, cx| khana.start_edit(window, cx));
+    };
+    screen.cx.update(start);
+    screen.cx.simulate_input("mine");
+    let here = |screen: &Screen| screen.get(|khana| khana.editing_here().is_some());
+    screen.act(|khana, cx| khana.pick("b.go", None, cx));
+    assert!(!here(&screen));
+    // Neither another edit nor closing may throw it away.
+    screen.cx.update(start);
+    assert!(!here(&screen));
+    let text = "Save or cancel your edit of a.go first.";
+    assert_eq!(screen.get(|khana| khana.notice.clone()).as_deref(), Some(text));
+    screen.act(|khana, cx| khana.close_tab("a.go", cx));
+    let root = root(&project);
+    screen.cx.update(|window, cx| khana.update(cx, |khana, cx| khana.close_project(&root, window, cx)));
+    screen.act(|khana, cx| khana.pick("a.go", None, cx));
+    assert!(here(&screen));
+    screen.act(|khana, cx| khana.save_edit(cx));
+    assert!(disk(&project, "a.go").contains("mine"));
+    assert!(!here(&screen));
 }

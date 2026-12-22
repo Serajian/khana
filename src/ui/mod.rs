@@ -4,12 +4,14 @@ mod bottom;
 mod code;
 mod editor;
 mod header;
+mod history;
 mod kit;
 mod main_area;
 mod menu;
 mod notices;
 mod palette;
 mod project;
+mod pulls;
 mod servers;
 mod settings;
 #[cfg(all(test, target_os = "macos"))]
@@ -18,6 +20,7 @@ mod side;
 mod terminal;
 #[cfg(test)]
 mod tests;
+mod usage;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -67,8 +70,10 @@ pub struct Run(pub Command);
 pub enum Side {
     Project,
     Changes,
+    Git,
     Structure,
     Bookmarks,
+    Pulls,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,8 +141,12 @@ pub struct Note {
     time: SystemTime,
 }
 
+/// An edit that is not saved yet. It waits while the user looks at other files.
 pub struct Editing {
+    root: PathBuf,
     document: Arc<Document>,
+    /// The text it started from.
+    before: String,
     /// The file ends its lines the Windows way.
     windows: bool,
     editor: Entity<Editor>,
@@ -153,6 +162,7 @@ pub enum Popup {
     Palette(palette::Palette),
     Menu(menu::Menu),
     Bell,
+    Usage,
 }
 
 /// Something a menu item or a palette row does.
@@ -173,6 +183,11 @@ pub struct Khana {
     /// The language server of the open project.
     helper: Option<Helper>,
     dismissed: HashSet<String>,
+    /// The browser sign-in that is under way.
+    signing: Option<pulls::Signing>,
+    /// The server that shows how to give it a token.
+    asking_token: Option<String>,
+    usage_by: usage::By,
     popup: Option<Popup>,
     settings_open: bool,
     follow: bool,
@@ -243,6 +258,9 @@ impl Khana {
             shell: std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()),
             helper: None,
             dismissed: session.dismissed,
+            signing: None,
+            asking_token: None,
+            usage_by: usage::By::default(),
             popup: None,
             settings_open: false,
             follow: false,
@@ -284,8 +302,9 @@ impl Khana {
         cx.spawn(async move |this, cx| {
             let mut monitor = Monitor::default();
             loop {
+                let Ok(started) = this.read_with(cx, |this, cx| this.started(cx)) else { break };
                 let look = cx.background_spawn(async move {
-                    let sample = monitor.sample(&[]);
+                    let sample = monitor.sample(&started);
                     (monitor, sample)
                 });
                 let (back, sample) = look.await;
@@ -386,6 +405,8 @@ impl Khana {
 
     pub fn show_side(&mut self, side: Option<Side>, cx: &mut Context<Self>) {
         self.side = side;
+        self.read_history(cx);
+        self.read_pulls(cx);
         self.remember(cx);
         cx.notify();
     }
@@ -411,7 +432,7 @@ impl Khana {
                 self.set_view(view, cx);
             }
             Command::Viewed => {
-                let Some(project) = self.current() else { return };
+                let Some(project) = self.current().filter(|it| it.pull.is_none()) else { return };
                 let Some(path) = project.shown.file.clone() else { return };
                 let viewed = project.viewed(&path) == crate::core::review::Viewed::Yes;
                 self.set_viewed(&path, !viewed, cx);
@@ -441,7 +462,10 @@ impl Khana {
                 }
             }
             Command::CloseTab => {
-                if let Some(path) = self.current().and_then(|project| project.shown.file.clone()) {
+                let reading = self.current().filter(|it| it.pull.is_some());
+                if let Some(root) = reading.map(|project| project.root.clone()) {
+                    self.close_pull(&root, cx);
+                } else if let Some(path) = self.current().and_then(|project| project.shown.file.clone()) {
                     self.close_tab(&path, cx);
                 }
             }
@@ -460,7 +484,7 @@ impl Khana {
                 Some((line, column)) => self.define(line, column, window, cx),
                 None => self.fail("Click a name in the code first, then go to its definition.", cx),
             },
-            Command::Git => {}
+            Command::Git => self.show_side(flip(Side::Git, self.side), cx),
         }
     }
 
@@ -570,6 +594,7 @@ impl Khana {
                 it.child(item().child(format!("{first} pressed, waiting for the next key")))
             })
             .child(div().flex_1())
+            .child(self.usage_button(cx))
             .children(git.map(|project| item().child(format!("Branch: {}", project.listing.scan.head))))
             .children(
                 git.map(|project| {

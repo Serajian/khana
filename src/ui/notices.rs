@@ -98,6 +98,7 @@ impl Khana {
             Popup::Menu(menu) => self.menu_view(menu, cx).into_any_element(),
             Popup::Palette(palette) => self.palette_view(palette, window, cx).into_any_element(),
             Popup::Bell => self.bell_view(cx).into_any_element(),
+            Popup::Usage => self.usage_view(cx).into_any_element(),
         };
         self.popup = Some(popup);
         Some(view)

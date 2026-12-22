@@ -140,7 +140,7 @@ impl Khana {
     }
 
     /// Where Khana keeps the servers it installs.
-    fn tools(&self) -> PathBuf {
+    pub fn tools(&self) -> PathBuf {
         self.data.join("servers")
     }
 
@@ -168,7 +168,8 @@ impl Khana {
 
     /// Marks the problems in the file in front.
     pub fn show_problems(&mut self, cx: &mut Context<Self>) {
-        let file = self.current().and_then(|project| project.shown.file.as_ref());
+        let front = self.current().filter(|project| project.pull.is_none());
+        let file = front.and_then(|project| project.shown.file.as_ref());
         let of = |file| self.helper.as_ref()?.problems.get(file);
         let problems = file.and_then(of).cloned().unwrap_or_default();
         self.code.update(cx, |code, cx| code.set_problems(problems, cx));
@@ -216,13 +217,14 @@ impl Khana {
 
     /// Goes to what is defined under a place of the file in front. Line and byte count from zero.
     pub fn define(&mut self, line: usize, column: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(document) = self.current().and_then(|project| project.open_document()).cloned() else {
-            return;
-        };
+        let Some(project) = self.current() else { return };
+        let on_disk = project.pull.is_none();
+        let Some(document) = project.front_document().cloned() else { return };
         let text = document.new.line(line);
         let word = text[Buffer::new(text).word_at(column)].trim().to_string();
         let running = self.helper.as_mut().filter(|helper| helper.state == State::Running);
         if let Some(helper) = running
+            && on_disk
             && helper.server.language_of(&document.path).is_some()
             && let Some(client) = &mut helper.client
         {

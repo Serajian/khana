@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use super::Khana;
 use super::code::{View, Want};
 use super::editor::{Editor, EditorEvent};
+use super::history::History;
+use super::pulls::{Pulls, Reading};
 use super::terminal::Terminal;
 use crate::core::document::Document;
 use crate::core::engine::{Engine, Listing};
@@ -80,6 +82,11 @@ pub struct Project {
     /// The names in its files, for searching.
     pub names: Arc<Mutex<Names>>,
     pub terminal: Option<Entity<Terminal>>,
+    pub history: Option<History>,
+    pub reading_history: Option<Task<()>>,
+    pub pulls: Pulls,
+    /// The pull request in front of the files.
+    pub pull: Option<Reading>,
     pub busy: bool,
     pub agent: Option<&'static str>,
     /// Who was working here when a file changed.
@@ -108,6 +115,14 @@ impl Project {
     /// The document of the file in front, once it is read.
     pub fn open_document(&self) -> Option<&Arc<Document>> {
         self.document.as_ref().filter(|it| self.shown.file.as_ref() == Some(&it.path))
+    }
+
+    /// What is on screen: a file of a pull request, or the file in front.
+    pub fn front_document(&self) -> Option<&Arc<Document>> {
+        match &self.pull {
+            Some(reading) => reading.document.as_ref(),
+            None => self.open_document(),
+        }
     }
 
     pub fn has_git(&self) -> bool {
@@ -197,6 +212,10 @@ impl Khana {
             message,
             names: Arc::default(),
             terminal: None,
+            history: None,
+            reading_history: None,
+            pulls: Pulls::default(),
+            pull: None,
             busy: false,
             agent: None,
             authors: HashMap::new(),
@@ -242,7 +261,7 @@ impl Khana {
         let code = self.code.read(cx);
         let (place, hunk, shown) =
             (code.place(), code.hunk, code.document.as_ref().map(|it| it.path.clone()));
-        let Some(project) = self.current_mut() else { return };
+        let Some(project) = self.current_mut().filter(|project| project.pull.is_none()) else { return };
         if let Some(tab) = project.shown.tabs.iter_mut().find(|tab| Some(&tab.path) == shown.as_ref()) {
             tab.hunk = hunk;
             if let Some((row, above)) = place {
@@ -255,7 +274,6 @@ impl Khana {
     pub fn arrive(&mut self, cx: &mut Context<Self>) {
         self.follow = false;
         self.popup = None;
-        self.editing = None;
         self.code.update(cx, |code, cx| code.show(None, None, cx));
         if let Some(root) = self.workspace.open.clone() {
             self.notes.retain(|note| note.root != root);
@@ -267,6 +285,8 @@ impl Khana {
             self.choose_server(cx);
         }
         self.show_problems(cx);
+        self.read_history(cx);
+        self.read_pulls(cx);
         self.remember(cx);
         cx.notify();
     }
@@ -360,6 +380,9 @@ impl Khana {
                 project.following = Some(path);
             }
         }
+        if git && self.is_open(root) {
+            self.read_history(cx);
+        }
         self.scan(root, cx);
         cx.notify();
     }
@@ -421,6 +444,10 @@ impl Khana {
         project.listing = listing;
         project.grow_tree();
         if is_open {
+            if first {
+                self.read_history(cx);
+                self.read_pulls(cx);
+            }
             if self.live {
                 self.choose_server(cx);
             }
@@ -461,8 +488,8 @@ impl Khana {
     /// Opens a file in a tab. Without `want`, at the place it was left.
     pub fn open(&mut self, path: &str, want: Option<Want>, cx: &mut Context<Self>) {
         self.leave(cx);
-        self.editing = None;
         let Some(project) = self.current_mut() else { return };
+        let was_reading = project.pull.take().is_some();
         if !project.shown.tabs.iter().any(|tab| tab.path == path) {
             project.shown.tabs.push(Tab { path: path.into(), ..Default::default() });
         }
@@ -474,7 +501,12 @@ impl Khana {
             project.grow_tree();
         }
         self.tree_follow = true;
+        if was_reading {
+            // The same path in the pull request is another text.
+            self.code.update(cx, |code, cx| code.show(None, None, cx));
+        }
         self.show_file(want, cx);
+        self.show_problems(cx);
         self.remember(cx);
         cx.notify();
     }
@@ -485,8 +517,12 @@ impl Khana {
         self.open(path, want, cx);
     }
 
-    fn show_file(&mut self, want: Option<Want>, cx: &mut Context<Self>) {
+    pub fn show_file(&mut self, want: Option<Want>, cx: &mut Context<Self>) {
         let Some(project) = self.current_mut() else { return };
+        if let Some(reading) = &project.pull {
+            let document = reading.document.clone();
+            return self.code.update(cx, |code, cx| code.show(document, Some(Want::Hunk(0)), cx));
+        }
         let Some(path) = project.shown.file.clone() else { return };
         let tab = project.shown.tabs.iter().find(|tab| tab.path == path).cloned().unwrap_or_default();
         let want = want.unwrap_or(if tab.seen { Want::Row(tab.row, tab.above) } else { Want::Hunk(0) });
@@ -541,7 +577,7 @@ impl Khana {
         project.settle_marks(&document);
         project.document = Some(document.clone());
         let marks = project.marked_lines(&document.path);
-        if is_open {
+        if is_open && project.pull.is_none() {
             self.code.update(cx, |code, cx| {
                 code.marks = marks;
                 code.show(Some(document), want, cx);
@@ -557,7 +593,12 @@ impl Khana {
 
     pub fn close_tab(&mut self, path: &str, cx: &mut Context<Self>) {
         self.leave(cx);
+        let edited = self.editing.as_ref().is_some_and(|it| it.document.path == path);
+        if edited && self.current().is_some_and(|it| self.keeps_edit(std::slice::from_ref(&it.root), cx)) {
+            return self.ask_to_save(cx);
+        }
         let Some(project) = self.current_mut() else { return };
+        let reading = project.pull.is_some();
         let tabs = &mut project.shown.tabs;
         let Some(at) = tabs.iter().position(|tab| tab.path == path) else { return };
         tabs.remove(at);
@@ -565,10 +606,11 @@ impl Khana {
             let next = tabs.get(at).or(tabs.last()).map(|tab| tab.path.clone());
             project.shown.file = next.clone();
             match next {
+                // The pull request stays in front.
+                _ if reading => {}
                 Some(next) => self.open(&next, None, cx),
                 None => {
                     project.document = None;
-                    self.editing = None;
                     self.code.update(cx, |code, cx| code.show(None, None, cx));
                 }
             }
@@ -581,6 +623,10 @@ impl Khana {
     pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
         self.settings_view_diff();
         self.follow = false;
+        if self.current().is_some_and(|project| project.pull.is_some()) {
+            self.show_view(cx);
+            return self.step_pull(forward, cx);
+        }
         let sort = self.settings.sort;
         let hunk = self.code.read(cx).hunk;
         let Some(project) = self.current() else { return };
@@ -644,7 +690,9 @@ impl Khana {
     /// Accepts or rejects the change in front.
     pub fn resolve(&mut self, accept: bool, cx: &mut Context<Self>) {
         let at = self.code.read(cx).hunk;
-        let Some(project) = self.current_mut().filter(|project| !project.busy) else { return };
+        // A pull request in front hides the file this would change.
+        let ready = |project: &&mut Project| !project.busy && project.pull.is_none();
+        let Some(project) = self.current_mut().filter(ready) else { return };
         let Some(document) = project.open_document().cloned() else { return };
         let Some(change) = document.change.clone() else { return };
         project.last = None;
@@ -765,7 +813,7 @@ impl Khana {
             (code.line.or(code.caret().map(|it| it.0)), code.hunk)
         };
         let view = self.view;
-        let Some(project) = self.current_mut() else { return };
+        let Some(project) = self.current_mut().filter(|project| project.pull.is_none()) else { return };
         let Some(document) = project.open_document() else { return };
         let of_hunk = document.hunks.get(hunk).filter(|_| view != View::Code).map(|hunk| hunk.new.start);
         let line = of_hunk.or(line).unwrap_or(0).min(document.new.lines.len().saturating_sub(1));
@@ -790,8 +838,12 @@ impl Khana {
     }
 
     pub fn start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.current() else { return };
+        let Some(project) = self.current().filter(|project| project.pull.is_none()) else { return };
         let Some(document) = project.open_document().filter(|it| it.can_edit()) else { return };
+        if self.keeps_edit(&self.roots(), cx) {
+            return self.ask_to_save(cx);
+        }
+        let root = project.root.clone();
         let text = document.new.text.as_str();
         // Keep Windows line endings, but only show plain ones.
         let windows = text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count();
@@ -810,7 +862,8 @@ impl Khana {
         })
         .detach();
         window.focus(&editor.focus_handle(cx), cx);
-        self.editing = Some(super::Editing { document: document.clone(), windows, editor });
+        self.editing =
+            Some(super::Editing { root, document: document.clone(), before: shown, windows, editor });
         self.follow = false;
         cx.notify();
     }
@@ -820,12 +873,31 @@ impl Khana {
         cx.notify();
     }
 
+    /// The edit of the file on screen.
+    pub fn editing_here(&self) -> Option<&super::Editing> {
+        let project = self.current().filter(|project| project.pull.is_none())?;
+        let file = project.shown.file.as_ref()?;
+        self.editing.as_ref().filter(|it| it.root == project.root && it.document.path == *file)
+    }
+
+    /// Whether one of these projects has an edit that is not saved yet.
+    pub fn keeps_edit(&self, roots: &[PathBuf], cx: &Context<Self>) -> bool {
+        let edit = self.editing.as_ref().filter(|it| roots.contains(&it.root));
+        edit.is_some_and(|it| it.editor.read(cx).text() != it.before)
+    }
+
+    pub fn ask_to_save(&mut self, cx: &mut Context<Self>) {
+        let Some(editing) = &self.editing else { return };
+        let name = super::side::file_name(&editing.document.path);
+        self.fail(format!("Save or cancel your edit of {name} first."), cx);
+    }
+
     pub fn save_edit(&mut self, cx: &mut Context<Self>) {
         let Some(editing) = &self.editing else { return };
         let text = editing.editor.read(cx).text().to_string();
         let text = if editing.windows { text.replace('\n', "\r\n") } else { text };
-        let document = editing.document.clone();
-        let Some(project) = self.current_mut() else { return };
+        let (document, root) = (editing.document.clone(), editing.root.clone());
+        let Some(project) = self.projects.get_mut(&root) else { return };
         let Some(engine) = project.engine.clone() else { return };
         project.own.insert(document.path.clone(), Instant::now());
         let saved = engine.save(&document.path, document.sides.disk.as_deref().unwrap_or_default(), &text);
@@ -834,7 +906,6 @@ impl Khana {
         }
         project.authors.remove(&document.path);
         project.last = None;
-        let root = project.root.clone();
         self.set_viewed(&document.path, false, cx);
         self.editing = None;
         self.load(&root, None, cx);

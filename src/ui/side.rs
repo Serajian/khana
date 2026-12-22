@@ -90,8 +90,8 @@ impl Khana {
             let changes = &project.listing.scan.changes;
             changes.iter().filter(|change| project.viewed(&change.path) != Viewed::Yes).count()
         });
-        let entry = |name: &'static str, shape: Icon, command: Command, on: bool, flip: Act| {
-            let badge = (command == Command::Changes && left > 0).then(|| {
+        let entry = |name: &'static str, shape: Icon, command: Option<Command>, on: bool, flip: Act| {
+            let badge = (command == Some(Command::Changes) && left > 0).then(|| {
                 div()
                     .absolute()
                     .top(px(3.))
@@ -120,7 +120,10 @@ impl Khana {
                 .rounded(px(8.))
                 .when(on, |it| it.bg(t.sel))
                 .when(!on, |it| it.hover(|style| style.bg(t.panel)))
-                .tooltip(tip(with_key(name, self.settings.keys.text(command))))
+                .tooltip(tip(match command {
+                    Some(command) => with_key(name, self.settings.keys.text(command)),
+                    None => name.into(),
+                }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| flip(this, window, cx)))
                 .child(icon(shape).text_color(if on { t.strong } else { t.muted }))
                 .child(div().text_size(px(11.)).text_color(if on { t.strong } else { t.muted }).child(name))
@@ -137,16 +140,18 @@ impl Khana {
             entry(
                 name,
                 shape,
-                command,
+                Some(command),
                 on,
                 Rc::new(move |this, window, cx| this.show_bottom(next, window, cx)),
             )
         };
         let top = [
-            side(Side::Project, "Project", Icon::Project, Command::Project),
-            side(Side::Changes, "Changes", Icon::Changes, Command::Changes),
-            side(Side::Structure, "Structure", Icon::Structure, Command::Structure),
-            side(Side::Bookmarks, "Bookmarks", Icon::Bookmarks, Command::Bookmarks),
+            side(Side::Project, "Project", Icon::Project, Some(Command::Project)),
+            side(Side::Changes, "Changes", Icon::Changes, Some(Command::Changes)),
+            side(Side::Git, "Git", Icon::Git, Some(Command::Git)),
+            side(Side::Structure, "Structure", Icon::Structure, Some(Command::Structure)),
+            side(Side::Bookmarks, "Bookmarks", Icon::Bookmarks, Some(Command::Bookmarks)),
+            side(Side::Pulls, "Pulls", Icon::Pulls, None),
         ];
         let low = [
             bottom(Bottom::Problems, "Problems", Icon::Problems, Command::Problems),
@@ -178,12 +183,16 @@ impl Khana {
         let title = match side {
             Side::Project => self.workspace.label(&root),
             Side::Changes => "Changes".into(),
+            Side::Git => "Git".into(),
+            Side::Pulls => "Pull requests".into(),
             Side::Structure => "Structure".into(),
             Side::Bookmarks => "Bookmarks".into(),
         };
         let body = match side {
             Side::Project => self.tree(window, cx)?,
             Side::Changes => self.changes(cx)?,
+            Side::Git => self.history_panel(cx)?,
+            Side::Pulls => self.pulls_panel(cx)?,
             Side::Structure => self.structure(cx)?,
             Side::Bookmarks => self.bookmarks(cx)?,
         };
@@ -627,20 +636,21 @@ impl Khana {
     fn structure(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = theme(cx);
         let project = self.current()?;
-        let document = project.open_document();
+        let document = project.front_document();
         let about = match (&project.shown.file, document) {
-            (None, _) => "Open a file to see its outline".into(),
-            (Some(path), Some(document)) if document.outline.is_empty() => {
-                format!("Nothing to outline in {}", file_name(path))
+            (_, Some(document)) if document.outline.is_empty() => {
+                format!("Nothing to outline in {}", file_name(&document.path))
             }
-            (Some(path), _) => format!("In {}", file_name(path)),
+            (_, Some(document)) => format!("In {}", file_name(&document.path)),
+            (None, None) => "Open a file to see its outline".into(),
+            (Some(path), None) => format!("In {}", file_name(path)),
         };
         let count = document.map_or(0, |document| document.outline.len());
         let rows = uniform_list(
             "outline",
             count,
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                let document = this.current().and_then(|project| project.open_document());
+                let document = this.current().and_then(|project| project.front_document());
                 let symbols = document.map_or(&[][..], |document| &document.outline);
                 let symbols = range.filter_map(|at| Some((at, symbols.get(at)?)));
                 symbols.map(|(at, symbol)| symbol_row(at, symbol, cx)).collect::<Vec<_>>()

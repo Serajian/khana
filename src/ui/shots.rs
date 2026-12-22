@@ -20,7 +20,9 @@ use super::bottom::Bottom;
 use super::code::{View, Want};
 use super::palette::Mode;
 use super::servers::State;
+use super::tests::program;
 use super::{Khana, Note, Popup, Side, prepare};
+use crate::core::processes::{Group, Load};
 use crate::core::pty::tests::screen;
 use crate::icons::Assets;
 use crate::keymap::Keymap;
@@ -29,9 +31,10 @@ use crate::theme::ThemeId;
 /// Projects as one text: ` ` is a line of both versions, `-` of the old and `+` of the new one.
 const DEMO: &str = include_str!("demo.txt");
 
-fn git(folder: &Path, args: &[&str]) {
+fn git(folder: &Path, args: &[&str]) -> String {
     let output = Program::new("git").current_dir(folder).args(args).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
 }
 
 fn write(path: &Path, text: &str) {
@@ -65,25 +68,51 @@ fn projects(folder: &Path) -> BTreeMap<String, PathBuf> {
             found.insert(project.to_string(), root);
         }
         if !new {
-            for root in found.values() {
-                git(root, &["init", "-q", "-b", "idle-sessions"]);
-                git(root, &["add", "-A"]);
-                let who = [
-                    "-c",
-                    "user.name=Sara",
-                    "-c",
-                    "user.email=sara@example.com",
-                    "-c",
-                    "commit.gpgsign=false",
-                ];
-                git(
-                    root,
-                    &[&who[..], &["commit", "-q", "-m", "Load settings from the environment"]].concat(),
-                );
-            }
+            found.values().for_each(|root| history(root));
         }
     }
     found
+}
+
+/// Days ago, author, message, and what the commit adds. The last one takes everything.
+const COMMITS: [(u64, &str, &str, &[&str]); 5] = [
+    (8, "Sara", "First version", &["go.mod", "README.md", "cmd"]),
+    (3, "Sara", "Return typed error on expiry", &["internal/auth/session.go"]),
+    (2, "Claude Code", "Keep client IP on the session", &["internal/config.go"]),
+    (1, "Sara", "Add database ping", &["internal/db"]),
+    (1, "Codex", "Store token expiry as a number", &["."]),
+];
+
+fn history(root: &Path) {
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "user.name", "Sara"]);
+    git(root, &["config", "user.email", "sara@example.com"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+    let days = |count: u64| {
+        let time = SystemTime::now() - Duration::from_secs(count * 86_400 + 600);
+        format!("@{} +0000", time.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs())
+    };
+    for (at, (age, who, message, paths)) in COMMITS.iter().enumerate() {
+        let there: Vec<_> = paths.iter().filter(|path| root.join(path).exists()).copied().collect();
+        if there.is_empty() {
+            continue;
+        }
+        git(root, &[&["add"], &there[..]].concat());
+        let author = format!("{who} <{}@example.com>", who.to_lowercase().replace(' ', "-"));
+        let mut commit = Program::new("git");
+        commit.current_dir(root).args(["commit", "-q", "--allow-empty", "-m", message, "--author", &author]);
+        commit.env("GIT_AUTHOR_DATE", days(*age)).env("GIT_COMMITTER_DATE", days(*age));
+        assert!(commit.status().unwrap().success());
+        if at == 1 {
+            git(root, &["checkout", "-q", "-b", "idle-sessions"]);
+        }
+        if at == 2 {
+            git(root, &["branch", "rate-limits"]);
+        }
+    }
+    if git(root, &["branch", "--show-current"]) == "main" {
+        git(root, &["branch", "-m", "idle-sessions"]);
+    }
 }
 
 struct Studio {
@@ -124,6 +153,28 @@ impl Studio {
         let image = self.cx.capture_screenshot(self.window.into()).unwrap();
         image.save(self.folder.join(format!("{name}.png"))).unwrap();
     }
+}
+
+/// Puts two pull requests on a server that is only a folder.
+fn pull_requests(root: &Path, data: &Path) {
+    git(root, &["update-ref", "refs/pull/42/head", "idle-sessions"]);
+    let ssh = data.join("ssh");
+    program(&ssh, &format!("#!/bin/sh\nexec git upload-pack '{}'\n", root.display()));
+    git(root, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
+    git(root, &["config", "ssh.variant", "ssh"]);
+    git(root, &["remote", "add", "origin", "git@github.com:example/api-server.git"]);
+    let pull = |number: u32, title: &str, from: &str| {
+        format!(
+            r#"{{"number":{number},"title":"{title}","html_url":"https://github.com/example/api-server/pull/{number}","head":{{"ref":"{from}"}},"base":{{"ref":"main"}}}}"#
+        )
+    };
+    let list = [
+        pull(42, "Idle timeout for sessions", "idle-sessions"),
+        pull(39, "Cap login attempts", "rate-limits"),
+    ];
+    let gh = format!("#!/bin/sh\n[ \"$1\" = auth ] || echo '[{}]'\n", list.join(","));
+    program(&data.join("servers/gh"), &gh);
+    program(&data.join("servers/glab"), "#!/bin/sh\nexit 1\n");
 }
 
 #[test]
@@ -253,10 +304,50 @@ fn shots() {
     });
     studio.wait("gopls", |khana, _| khana.helper.as_ref().is_some_and(|it| !it.problems.is_empty()));
     studio.shot("problems");
+    studio.act(|khana, window, cx| {
+        khana.show_bottom(None, window, cx);
+        khana.code.update(cx, |code, cx| code.go(Want::Hunk(0), cx));
+        khana.show_side(Some(Side::Git), cx);
+    });
+    let commit = git(&root("api-server"), &["rev-parse", "HEAD"]);
+    studio.act(move |khana, _, cx| khana.open_commit(&commit, cx));
+    studio.shot("git");
+    pull_requests(&root("api-server"), data.path());
+    studio.act(|khana, _, cx| khana.show_side(Some(Side::Pulls), cx));
+    studio.wait("the pull requests", |khana, _| khana.current().unwrap().pulls.ready);
+    studio.act(|khana, _, cx| {
+        let pull = khana.current().unwrap().pulls.list[0].clone();
+        khana.open_pull(&pull, cx);
+    });
+    studio.wait("the pull request", |khana, _| khana.current().unwrap().front_document().is_some());
+    studio.shot("pulls");
+    let (server, app) = (root("api-server"), root("web-app"));
+    studio.act(move |khana, window, cx| {
+        khana.close_pull(&server, cx);
+        khana.show_side(Some(Side::Project), cx);
+        khana.go_project(&app, cx);
+        khana.show_bottom(Some(Bottom::Terminal), window, cx);
+        khana.show_bottom(None, window, cx);
+        khana.go_project(&server, cx);
+        let load = |megabytes: u64, cpu: f32| Load { memory: megabytes << 20, cpu };
+        let group = |megabytes, cpu, runs: Option<&str>| Group {
+            load: load(megabytes, cpu),
+            runs: runs.map(String::from),
+        };
+        let pid = |root| khana.projects[root].terminal.as_ref().unwrap().read(cx).session.pid;
+        let gopls = khana.helper.as_ref().unwrap().client.as_ref().unwrap().pid();
+        let (app, server) = (pid(&app), pid(&server));
+        khana.sample.app = load(94, 1.1);
+        khana.sample.groups.insert(app, group(412, 3.6, Some("npm run dev")));
+        khana.sample.groups.insert(gopls, group(318, 1.8, None));
+        khana.sample.groups.insert(server, group(6, 0., None));
+        khana.show_usage(cx);
+    });
+    studio.shot("resource-usage");
     let infra = root("infra");
     studio.act(move |khana, window, cx| {
+        khana.close_popup(window, cx);
         khana.show_side(Some(Side::Project), cx);
-        khana.show_bottom(None, window, cx);
         khana.go_project(&infra, cx);
         khana.pick("main.tf", None, cx);
         khana.choose_server(cx);

@@ -75,13 +75,14 @@ pub struct Branch {
     pub name: String,
     pub current: bool,
     pub time: i64,
-    pub ahead: usize,
-    pub behind: usize,
+    /// Commits only this branch has, and only the main branch has. `None` without a main branch.
+    pub ahead_behind: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Commit {
     pub id: String,
+    /// `You` for the user's own.
     pub author: String,
     pub time: i64,
     pub subject: String,
@@ -260,7 +261,7 @@ impl Repo {
         let mut command = git(&self.root);
         command.args(["commit", "-q", "-m", message]);
         // Hooks and signing need what the user's shell has set up.
-        command.envs(shell::vars().iter().filter(|(name, _)| !OTHER_REPO.iter().any(|it| name == it)));
+        use_shell(&mut command);
         if !self.prefix.is_empty() {
             // Other folders of the repository may have staged work of their own.
             command.args(["--", "."]);
@@ -282,12 +283,13 @@ impl Repo {
             let mut next = || parts.next().unwrap_or_default();
             let (name, current, time) = (next().to_string(), next() == "*", next().parse()?);
             let range = main.as_ref().map(|main| format!("{main}...refs/heads/{name}"));
-            let counts = range
-                .and_then(|range| self.text(&["rev-list", "--left-right", "--count", &range]).ok())
-                .unwrap_or_default();
-            let mut counts = counts.split_whitespace().map(|count| count.parse().unwrap_or(0));
-            let behind = counts.next().unwrap_or(0);
-            branches.push(Branch { name, current, time, ahead: counts.next().unwrap_or(0), behind });
+            let counts =
+                range.and_then(|range| self.text(&["rev-list", "--left-right", "--count", &range]).ok());
+            let ahead_behind = counts.and_then(|counts| {
+                let (behind, ahead) = counts.split_once('\t')?;
+                Some((ahead.parse().ok()?, behind.parse().ok()?))
+            });
+            branches.push(Branch { name, current, time, ahead_behind });
         }
         branches.sort_by_key(|branch| !branch.current);
         Ok(branches)
@@ -298,22 +300,25 @@ impl Repo {
             return Ok(Vec::new());
         }
         let count = format!("-{count}");
+        let me = self.text(&["config", "user.email"]).unwrap_or_default();
         let output = self.run(git(&self.root).args([
             "-c",
             "log.showSignature=false",
             "log",
             &count,
             "-z",
-            "--format=%H%x1f%an%x1f%ct%x1f%s",
+            "--format=%H%x1f%ae%x1f%an%x1f%ct%x1f%s",
             "--",
             ".",
         ]))?;
         fields(&output)
             .map(|record| {
                 let record = String::from_utf8_lossy(record);
-                let mut parts = record.splitn(4, '\x1f').map(str::to_string);
+                let mut parts = record.splitn(5, '\x1f').map(str::to_string);
                 let mut next = || parts.next().unwrap_or_default();
-                Ok(Commit { id: next(), author: next(), time: next().parse()?, subject: next() })
+                let (id, email, name) = (next(), next(), next());
+                let author = if !me.is_empty() && email == me { "You".into() } else { name };
+                Ok(Commit { id, author, time: next().parse()?, subject: next() })
             })
             .collect()
     }
@@ -327,13 +332,61 @@ impl Repo {
                 Err(_) => self.empty_tree()?,
             },
         };
-        let output = self.run(git(&self.root).args(["diff-tree", "-r"]).args(DIFF).args([&from, to]))?;
+        let output = self.run(self.private().args(["diff-tree", "-r"]).args(DIFF).args([&from, to]))?;
         parse_diff(&output)
+    }
+
+    /// The addresses this repository gets its commits from.
+    pub fn remotes(&self) -> Result<Vec<String>> {
+        let list = self.text(&["remote", "-v"])?;
+        let url = |line: &str| Some(line.split_once('\t')?.1.split_once(" (fetch)")?.0.to_string());
+        let mut urls = Vec::new();
+        for url in list.lines().filter_map(url) {
+            if !urls.contains(&url) {
+                urls.push(url);
+            }
+        }
+        Ok(urls)
+    }
+
+    /// What `head` on a server changes since it left the branch `into`. The commits go to Khana's
+    /// own folder, so nothing in the user's repository moves.
+    pub fn incoming(&self, url: &str, head: &str, into: &str) -> Result<Vec<Change>> {
+        let into = format!("refs/heads/{into}");
+        let server = |args: &[&str]| {
+            let mut command = self.private();
+            use_shell(&mut command);
+            // Reading must not wait for an answer nobody can give.
+            command.env("GIT_TERMINAL_PROMPT", "0").args(args).args([url, head, &into]);
+            self.run(&mut command)
+        };
+        let list = String::from_utf8_lossy(&server(&["ls-remote"])?).into_owned();
+        let id = |name: &str| {
+            let line = list.lines().filter_map(|line| line.split_once('\t')).find(|line| line.1 == name);
+            line.map(|line| line.0.to_string()).with_context(|| format!("{url} has no {name}"))
+        };
+        let (head_id, into_id) = (id(head)?, id(&into)?);
+        let here =
+            |id: &str| self.run(self.private().args(["cat-file", "-e", &format!("{id}^{{commit}}")])).is_ok();
+        if !here(&head_id) || !here(&into_id) {
+            server(&[
+                "fetch",
+                "-q",
+                "--no-tags",
+                "--no-prune",
+                "--no-auto-gc",
+                "--no-write-fetch-head",
+                "--no-recurse-submodules",
+                "--refmap=",
+            ])?;
+        }
+        let base = self.run(self.private().args(["merge-base", &into_id, &head_id]))?;
+        self.between(Some(String::from_utf8_lossy(&base).trim()), &head_id)
     }
 
     /// Brings the private index up to date with the working tree.
     fn stage(&self) -> Result<()> {
-        fs::create_dir_all(self.private.join("objects"))?;
+        fs::create_dir_all(&self.private)?;
         // Left behind when Khana was closed in the middle of a scan.
         remove_if_there(&self.private.join("index.lock"))?;
         // Starting from the user's index keeps files that are tracked although
@@ -402,6 +455,8 @@ impl Repo {
     fn private(&self) -> Command {
         let objects = self.common_dir.join("objects");
         let objects = objects.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+        // Without the folder git says that there is no repository.
+        let _ = fs::create_dir_all(self.private.join("objects"));
         let mut command = git(&self.root);
         command
             .env("GIT_INDEX_FILE", self.private.join("index"))
@@ -450,6 +505,12 @@ fn git(root: &Path) -> Command {
         command.env_remove(name);
     }
     command
+}
+
+/// Gives a command the environment of the user's shell, without what it has set itself.
+fn use_shell(command: &mut Command) {
+    let set: Vec<OsString> = command.get_envs().map(|(name, _)| name.to_os_string()).collect();
+    command.envs(shell::vars().iter().filter(|(name, _)| !set.contains(name)));
 }
 
 fn remove_if_there(path: &Path) -> io::Result<()> {
@@ -789,9 +850,11 @@ pub mod tests {
         fixture.write("b.txt", "b\n");
         fixture.commit("Second");
         let branches = fixture.repo().branches().unwrap();
-        let found: Vec<_> =
-            branches.iter().map(|b| (b.name.as_str(), b.current, b.ahead, b.behind)).collect();
-        assert_eq!(found, [("feature", true, 1, 0), ("main", false, 0, 0)]);
+        let found: Vec<_> = branches.iter().map(|b| (b.name.as_str(), b.current, b.ahead_behind)).collect();
+        assert_eq!(found, [("feature", true, Some((1, 0))), ("main", false, Some((0, 0)))]);
+        fixture.git(&["branch", "-m", "main", "develop"]);
+        let branches = fixture.repo().branches().unwrap();
+        assert!(branches.iter().all(|b| b.ahead_behind.is_none()), "there is no main branch to count from");
     }
 
     #[test]
@@ -801,7 +864,9 @@ pub mod tests {
         fixture.commit("Second | with \"signs\"");
         let log = fixture.repo().log(10).unwrap();
         assert_eq!(log.len(), 2);
-        assert_eq!((log[0].subject.as_str(), log[0].author.as_str()), ("Second | with \"signs\"", "Test"));
+        assert_eq!((log[0].subject.as_str(), log[0].author.as_str()), ("Second | with \"signs\"", "You"));
+        fixture.git(&["config", "user.email", "other@example.com"]);
+        assert_eq!(fixture.repo().log(1).unwrap()[0].author, "Test");
         assert!(Fixture::empty().repo().log(10).unwrap().is_empty());
     }
 
@@ -816,5 +881,39 @@ pub mod tests {
         assert_eq!(paths(repo.between(None, &log[0].id).unwrap()), ["b.txt"]);
         assert_eq!(paths(repo.between(None, &log[1].id).unwrap()), ["a.txt"]);
         assert_eq!(paths(repo.between(Some(&log[1].id), &log[0].id).unwrap()), ["b.txt"]);
+    }
+
+    #[test]
+    fn a_pull_request_is_read_without_touching_the_repository() {
+        let server = Fixture::with(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+        let fixture = Fixture::empty();
+        let url = server.dir.path().to_str().unwrap();
+        fixture.git(&["remote", "add", "origin", url]);
+        fixture.git(&["pull", "-q", "origin", "main"]);
+        // The main branch goes on after the pull request has left it.
+        server.git(&["checkout", "-q", "-b", "work"]);
+        server.write("a.txt", "A\n");
+        server.commit("Work");
+        server.git(&["update-ref", "refs/pull/7/head", "HEAD"]);
+        server.git(&["checkout", "-q", "main"]);
+        server.write("b.txt", "B\n");
+        server.commit("Main goes on");
+
+        let state = || (fixture.git(&["for-each-ref"]), fixture.git(&["count-objects"]));
+        fixture.git(&["fetch", "-q", "origin", "main"]);
+        fixture.remove(".git/FETCH_HEAD");
+        let before = state();
+        let repo = fixture.repo();
+        assert_eq!(repo.remotes().unwrap(), [url]);
+        let changes = repo.incoming(url, "refs/pull/7/head", "main").unwrap();
+        assert_eq!(changes.iter().map(|it| it.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+        let change = &changes[0];
+        assert_eq!(repo.blob(change.new.as_ref().unwrap(), "a.txt").unwrap(), b"A\n");
+        assert_eq!(repo.blob(change.old.as_ref().unwrap(), "a.txt").unwrap(), b"a\n");
+        assert_eq!(state(), before);
+        assert!(!fixture.dir.path().join(".git/FETCH_HEAD").exists());
+        assert_eq!(fixture.git(&["status", "--porcelain"]), "");
+        let error = repo.incoming(url, "refs/pull/8/head", "main").unwrap_err().to_string();
+        assert!(error.contains("refs/pull/8/head"), "{error}");
     }
 }

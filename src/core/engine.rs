@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, bail};
 
 use super::document::Document;
-use super::git::{Base, CHANGED, Change, Repo, Scan};
+use super::git::{Base, CHANGED, Change, Kind, Repo, Scan};
 use super::review::{Review, Sides, Viewed, read, write};
 use super::store;
 
@@ -93,6 +93,17 @@ impl Engine {
             }
         };
         Ok(Document::new(path, change.cloned(), sides))
+    }
+
+    /// A changed file of a commit or a pull request. Both sides come from git, not from the disk.
+    pub fn past(&self, change: &Change) -> Result<Document> {
+        let Some(repo) = self.repo.as_ref().filter(|_| change.kind == Kind::Text) else {
+            return Ok(Document::new(&change.path, Some(change.clone()), Sides::default()));
+        };
+        let read = |id: &Option<String>, path: &str| id.as_ref().map(|id| repo.blob(id, path)).transpose();
+        let base = read(&change.old, change.from.as_ref().unwrap_or(&change.path))?;
+        let sides = Sides { base, disk: read(&change.new, &change.path)? };
+        Ok(Document::new(&change.path, Some(change.clone()), sides))
     }
 
     /// Writes an edit, unless the file is no longer what the user started from.

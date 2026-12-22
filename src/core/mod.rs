@@ -8,6 +8,7 @@ pub mod git;
 pub mod lsp;
 pub mod processes;
 pub mod pty;
+pub mod pulls;
 pub mod review;
 pub mod search;
 pub mod shell;

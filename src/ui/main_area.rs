@@ -16,13 +16,15 @@ use crate::icons::Icon;
 impl Khana {
     pub fn main_area(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let file = self.current().and_then(|project| project.shown.file.as_ref()).is_some();
+        let reading = self.current().is_some_and(|project| project.pull.is_some());
+        let file = reading || self.current().is_some_and(|project| project.shown.file.is_some());
         let area = div().id("main").role(Role::Main).flex_1().min_w_0().flex().flex_col().bg(t.bg);
         if self.workspace.open.is_none() {
             return area.child(self.welcome(cx));
         }
         area.child(self.file_tabs(cx))
-            .children(self.toolbar(window, cx))
+            .children(self.pull_bar(cx))
+            .children(if reading { None } else { self.toolbar(window, cx) })
             .child(if file { self.file(cx).into_any_element() } else { self.no_file(cx).into_any_element() })
             .children(self.server_offer(cx))
     }
@@ -35,7 +37,7 @@ impl Khana {
         let tabs: Vec<_> = tabs
             .into_iter()
             .map(|(project, at, tab)| {
-                let on = project.shown.file.as_ref() == Some(&tab.path);
+                let on = project.pull.is_none() && project.shown.file.as_ref() == Some(&tab.path);
                 let status = project.change(&tab.path).map(|change| change.status);
                 let name = file_name(&tab.path).to_string();
                 let (pick, close, middle) = (tab.path.clone(), tab.path.clone(), tab.path.clone());
@@ -124,7 +126,7 @@ impl Khana {
         let project = self.current()?;
         let path = project.shown.file.as_ref()?;
         let document = project.open_document();
-        let editing = self.editing.is_some();
+        let editing = self.editing_here().is_some();
         let change = project.change(path).filter(|_| !editing);
         let keys = &self.settings.keys;
         let crumb = match change.and_then(|change| change.from.as_ref()) {
@@ -294,10 +296,14 @@ impl Khana {
     fn file(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let area = div().flex_1().min_h_0().flex().flex_col();
-        if let Some(editing) = &self.editing {
+        if let Some(editing) = self.editing_here() {
             return area.child(div().flex_1().min_h_0().pt(px(8.)).pl(px(84.)).child(editing.editor.clone()));
         }
-        let Some(document) = self.current().and_then(|project| project.open_document()) else { return area };
+        let Some(project) = self.current() else { return area };
+        let Some(document) = project.front_document() else {
+            let about = project.pull.as_ref().map(|reading| format!("Reading {}…", reading.pull.name()));
+            return area.items_center().justify_center().text_color(t.muted).children(about);
+        };
         let about = match document.body {
             Body::Text => None,
             Body::Binary => Some("This is not a text file, so there is nothing to show."),
@@ -311,7 +317,10 @@ impl Khana {
             return area.items_center().justify_center().text_color(t.muted).child(about);
         }
         let heads = (self.view == View::Split).then(|| {
-            let base = self.current().map_or("", |project| base_name(project.listing.base));
+            let (before, after) = match &project.pull {
+                Some(reading) => (reading.pull.into.clone(), reading.pull.from.clone()),
+                None => (base_name(project.listing.base).to_string(), "files on disk".into()),
+            };
             let head = |text: String| div().flex_1().px(px(16.)).py(px(6.)).child(text);
             div()
                 .flex()
@@ -321,8 +330,8 @@ impl Khana {
                 .bg(t.panel)
                 .border_b_1()
                 .border_color(t.border)
-                .child(head(format!("Before: {base}")).border_r_1().border_color(t.border))
-                .child(head("After: files on disk".into()))
+                .child(head(format!("Before: {before}")).border_r_1().border_color(t.border))
+                .child(head(format!("After: {after}")))
         });
         area.children(heads).child(div().flex_1().min_h_0().child(self.code.clone()))
     }

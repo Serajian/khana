@@ -267,13 +267,18 @@ impl Khana {
     }
 
     fn line_entry(&self, query: &str) -> Option<Entry> {
-        let document = self.current()?.open_document()?;
+        let project = self.current()?;
+        let (document, reading) = (project.front_document()?, project.pull.is_some());
         let number: usize = query.parse().ok()?;
         let path = document.path.clone();
         (1..=document.new.lines.len()).contains(&number).then(|| {
             let to = path.clone();
             entry(format!("Go to line {number}"), move |this, _, cx| {
-                this.pick(&to, Some(Want::Line(number - 1)), cx)
+                let want = Want::Line(number - 1);
+                if reading {
+                    return this.code.update(cx, |code, cx| code.go(want, cx));
+                }
+                this.pick(&to, Some(want), cx)
             })
             .sub(path)
         })
@@ -379,10 +384,12 @@ impl Khana {
             run("Find in files…", Command::Text),
         ]);
         let panels = [
-            ("Project", Side::Project, Command::Project),
-            ("Changes", Side::Changes, Command::Changes),
-            ("Structure", Side::Structure, Command::Structure),
-            ("Bookmarks", Side::Bookmarks, Command::Bookmarks),
+            ("Project", Side::Project, Some(Command::Project)),
+            ("Changes", Side::Changes, Some(Command::Changes)),
+            ("Git", Side::Git, Some(Command::Git)),
+            ("Structure", Side::Structure, Some(Command::Structure)),
+            ("Bookmarks", Side::Bookmarks, Some(Command::Bookmarks)),
+            ("Pull requests", Side::Pulls, None),
         ];
         for (label, side, command) in panels {
             let verb = if self.side == Some(side) { "Hide" } else { "Show" };
@@ -391,7 +398,7 @@ impl Khana {
                 this.show_side(side, cx);
             };
             all.push(Entry {
-                key: keys.text(command).into(),
+                key: command.map(|command| keys.text(command)).unwrap_or_default().into(),
                 ..entry(format!("{verb} panel: {label}"), flip)
             });
         }
@@ -410,6 +417,7 @@ impl Khana {
                 ..entry(format!("{verb} panel: {label}"), flip)
             });
         }
+        all.push(entry("Show resource usage", |this, _, cx| this.show_usage(cx)));
         if let Some(helper) = self.helper.as_ref().filter(|helper| helper.state == servers::State::Missing) {
             let label = format!("Install language server: {}", helper.server.name);
             all.push(entry(label, |this, _, cx| this.install_server(cx)));

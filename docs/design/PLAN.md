@@ -54,11 +54,11 @@
 
 Each task ends with its tests passing, a commit and a push.
 
-- [ ] **1. Core review engine.** `git`, `diff`, `review`, `syntax`, `store`. Tests run against real repositories in temporary folders.
-- [ ] **2. Window and three views.** Project tabs, file tree, Changes panel, unified, side by side and code views, accept and reject, commit, themes, live updates.
-- [ ] **3. Moving around.** Palette, both keymaps and the custom one, groups with drag and drop, Follow, notifications, small edits, bookmarks, session restore.
-- [ ] **4. Tools.** Terminal, language servers with an install offer, Problems, Structure, go to definition.
-- [ ] **5. Around the code.** Git panel, Pulls panel, resource usage.
+- [x] **1. Core review engine.** `git`, `diff`, `review`, `syntax`, `store`. Tests run against real repositories in temporary folders.
+- [x] **2. Window and three views.** Project tabs, file tree, Changes panel, unified, side by side and code views, accept and reject, commit, themes, live updates.
+- [x] **3. Moving around.** Palette, both keymaps and the custom one, groups with drag and drop, Follow, notifications, small edits, bookmarks, session restore.
+- [x] **4. Tools.** Terminal, language servers with an install offer, Problems, Structure, go to definition.
+- [x] **5. Around the code.** Git panel, Pulls panel, resource usage.
 - [ ] **6. Shipping.** Measured memory and size, macOS app, Linux AppImage, CI and release workflows.
 - [ ] **7. Documentation.** English and Persian README, contributing guide, documentation site.
 

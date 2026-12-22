@@ -27,12 +27,20 @@ pub struct Load {
     pub cpu: f32,
 }
 
+/// A program with everything it has started.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Group {
+    pub load: Load,
+    /// The command line of the first program it has started.
+    pub runs: Option<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Sample {
     /// Khana itself, without the programs it started.
     pub app: Load,
-    /// One for every process id that was asked for, with all its children.
-    pub groups: Vec<Load>,
+    /// The programs that were asked for by their process id, as far as they still run.
+    pub groups: HashMap<u32, Group>,
     /// The folder and the name of every agent that runs now.
     pub agents: Vec<(PathBuf, &'static str)>,
 }
@@ -54,7 +62,7 @@ impl Monitor {
         let once = UpdateKind::OnlyIfNotSet;
         let kind = ProcessRefreshKind::nothing().with_memory().with_cpu().with_cwd(once).with_cmd(once);
         let Some(system) = &mut self.system else {
-            return Sample { groups: vec![Load::default(); groups.len()], ..Sample::default() };
+            return Sample::default();
         };
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
         let processes = system.processes();
@@ -68,16 +76,23 @@ impl Monitor {
             }
         }
         let load = |process: &Process| Load { memory: process.memory(), cpu: process.cpu_usage() };
-        let group = |root: u32| {
-            let mut total = Load::default();
-            let mut waiting = if root == 0 { Vec::new() } else { vec![Pid::from_u32(root)] };
+        let group = |root: Pid| {
+            let mut total = load(processes.get(&root)?);
+            let mut waiting = children.get(&root).cloned().unwrap_or_default();
+            let first = waiting.iter().min().and_then(|pid| processes.get(pid));
             while let Some(pid) = waiting.pop() {
                 let Some(process) = processes.get(&pid) else { continue };
                 total.memory += load(process).memory;
                 total.cpu += load(process).cpu;
                 waiting.extend(children.get(&pid).into_iter().flatten());
             }
-            total
+            let words = |process: &Process| {
+                let mut words = process.cmd().iter().map(|word| word.to_string_lossy());
+                let program = words.next()?;
+                let name = program.rsplit('/').next().unwrap_or_default().to_string();
+                Some(words.fold(name, |all, word| all + " " + &word))
+            };
+            Some(Group { load: total, runs: first.and_then(words) })
         };
         let agents = processes.values().filter(|process| process.thread_kind().is_none());
         let agents = agents.filter_map(|process| {
@@ -87,7 +102,7 @@ impl Monitor {
         });
         Sample {
             app: processes.get(&Pid::from_u32(process::id())).map(load).unwrap_or_default(),
-            groups: groups.iter().map(|root| group(*root)).collect(),
+            groups: groups.iter().filter_map(|id| Some((*id, group(Pid::from_u32(*id))?))).collect(),
             agents: agents.collect(),
         }
     }
@@ -147,7 +162,7 @@ mod tests {
 
     #[test]
     fn a_group_counts_its_children() {
-        let mut child = Command::new("sh").args(["-c", "sleep 20 & sleep 20"]).spawn().unwrap();
+        let mut child = Command::new("sh").args(["-c", "sleep 20 & wait"]).spawn().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
         let mut monitor = Monitor::default();
         let sample = monitor.sample(&[child.id(), 0]);
@@ -155,7 +170,9 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(sample.app.memory > 1_000_000);
-        assert!(sample.groups[0].memory > alone, "{sample:?}");
-        assert_eq!(sample.groups[1], Load::default());
+        let group = &sample.groups[&child.id()];
+        assert!(group.load.memory > alone, "{sample:?}");
+        assert_eq!(group.runs.as_deref(), Some("sleep 20"));
+        assert_eq!(sample.groups.get(&0), None);
     }
 }
