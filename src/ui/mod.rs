@@ -60,7 +60,7 @@ const LOOK: Duration = Duration::from_secs(3);
 /// Wait this long before writing the session, so scrolling does not write a file each time.
 const REMEMBER: Duration = Duration::from_millis(600);
 
-actions!(khana, [Quit, OpenFolder, FocusNext, FocusPrevious, Minimize, Zoom]);
+actions!(khana, [Quit, FocusNext, FocusPrevious, Minimize, Zoom]);
 
 /// Runs a command of the keymap.
 #[derive(Clone, PartialEq, Action)]
@@ -211,6 +211,9 @@ pub struct Khana {
     projects: HashMap<PathBuf, Project>,
     side: Option<Side>,
     bottom: Option<Bottom>,
+    /// The panels that come back when the user shows them again.
+    last_side: Side,
+    last_bottom: Bottom,
     view: View,
     /// The program that terminals start.
     shell: OsString,
@@ -239,6 +242,8 @@ pub struct Khana {
     focus: FocusHandle,
     tree_focus: FocusHandle,
     tree_scroll: UniformListScrollHandle,
+    changes_focus: FocusHandle,
+    changes_scroll: UniformListScrollHandle,
     /// Scroll the tree to the focused row with the next frame.
     tree_follow: bool,
     tabs_scroll: ScrollHandle,
@@ -292,6 +297,8 @@ impl Khana {
             projects: HashMap::new(),
             side: session.side,
             bottom: session.bottom,
+            last_side: Side::Project,
+            last_bottom: Bottom::Terminal,
             view: session.view,
             shell: std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()),
             helper: None,
@@ -313,6 +320,8 @@ impl Khana {
             focus,
             tree_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             tree_scroll: UniformListScrollHandle::new(),
+            changes_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            changes_scroll: UniformListScrollHandle::new(),
             tree_follow: true,
             tabs_scroll: ScrollHandle::new(),
             projects_scroll: ScrollHandle::new(),
@@ -448,6 +457,7 @@ impl Khana {
     }
 
     pub fn show_side(&mut self, side: Option<Side>, cx: &mut Context<Self>) {
+        self.last_side = self.side.unwrap_or(self.last_side);
         self.side = side;
         self.read_history(cx);
         self.read_pulls(cx);
@@ -465,6 +475,96 @@ impl Khana {
                 self.open_palette(mode, window, cx);
             }
             Command::Action => self.open_palette(Mode::Actions, window, cx),
+            Command::Open => self.open_folder(window, cx),
+            Command::CloseProject => {
+                if let Some(root) = self.workspace.open.clone() {
+                    self.close_project(&root, window, cx);
+                }
+            }
+            Command::NextProject => self.turn_project(true, cx),
+            Command::PreviousProject => self.turn_project(false, cx),
+            Command::Rename | Command::MoveOut | Command::Ungroup => self.run_group(command, window, cx),
+            Command::Accept => self.resolve(true, cx),
+            Command::Reject => self.resolve(false, cx),
+            Command::Restore => self.restore(cx),
+            Command::Edit if self.editing_here().is_some() => self.finish_edit(cx),
+            Command::Edit => self.start_edit(window, cx),
+            Command::Save => drop(self.save_edit(cx)),
+            Command::Cancel => self.cancel_edit(cx),
+            Command::Unified => self.set_view(View::Unified, cx),
+            Command::Split => self.set_view(View::Split, cx),
+            Command::Code => self.set_view(View::Code, cx),
+            Command::Fold => self.change_settings(cx, |settings| settings.fold = !settings.fold),
+            Command::Compare => {
+                let Some(project) = self.current() else { return };
+                let items = match project.pull {
+                    Some(_) => self.pull_bases(project),
+                    None if project.has_git() => self.base_items(project.listing.base),
+                    None => return,
+                };
+                let at = point(window.viewport_size().width / 2. - px(116.), px(120.));
+                self.open_menu(at, items, window, cx);
+            }
+            Command::FromNow => self.count_from_now(cx),
+            Command::Sort => self.change_settings(cx, |settings| {
+                settings.sort = if settings.sort == Sort::Folder { Sort::Time } else { Sort::Folder };
+            }),
+            // The first press goes to the message, and the second one commits.
+            Command::Commit => {
+                let Some(project) = self.current() else { return };
+                let field = project.message.focus_handle(cx);
+                let (can, writing) = (project.listing.scan.pending > 0, field.is_focused(window));
+                if writing {
+                    return self.commit(cx);
+                }
+                self.popup = None;
+                self.show_side(Some(Side::Changes), cx);
+                if can {
+                    window.focus(&field, cx);
+                }
+            }
+            Command::Browser => {
+                if let Some(reading) = self.current().and_then(|project| project.pull.as_ref()) {
+                    cx.open_url(&reading.pull.url);
+                }
+            }
+            Command::Pulls => self.show_side(flip(Side::Pulls, self.side), cx),
+            Command::SidePanel => {
+                let next = if self.side.is_some() { None } else { Some(self.last_side) };
+                self.show_side(next, cx);
+            }
+            Command::BottomPanel => {
+                let next = if self.bottom.is_some() { None } else { Some(self.last_bottom) };
+                self.show_bottom(next, window, cx);
+            }
+            Command::Usage => self.show_usage(cx),
+            Command::Notifications => {
+                let open = matches!(self.popup, Some(Popup::Bell));
+                self.popup = if open { None } else { Some(Popup::Bell) };
+                self.toast = None;
+                cx.notify();
+            }
+            Command::News => {
+                let news = self.toast.clone().or_else(|| self.notes.first().map(|note| note.root.clone()));
+                if let Some(root) = news {
+                    self.review(&root, cx);
+                }
+            }
+            Command::Dismiss => self.dismiss(window, cx),
+            Command::Theme => self.change_settings(cx, |settings| {
+                let at = ThemeId::ALL.iter().position(|it| *it == settings.theme).unwrap_or(0);
+                settings.theme = ThemeId::ALL[(at + 1) % ThemeId::ALL.len()];
+            }),
+            Command::Notify => {
+                self.change_settings(cx, |settings| settings.notify = !settings.notify);
+                let text = match self.settings.notify {
+                    true => "Khana tells you when an agent finishes in another project.",
+                    false => "Khana does not tell you any more when an agent finishes.",
+                };
+                self.fail(text, cx);
+            }
+            Command::Server => self.install_server(cx),
+            Command::Update => self.run_update(window, cx),
             Command::Files => self.open_palette(Mode::Files, window, cx),
             Command::Symbols => self.open_palette(Mode::Symbols, window, cx),
             Command::Text => self.open_palette(Mode::Text, window, cx),
@@ -496,13 +596,24 @@ impl Khana {
                 let next = if self.side.is_some() { &self.tree_focus } else { &self.focus };
                 window.focus(next, cx);
             }
-            Command::Changes => self.show_side(flip(Side::Changes, self.side), cx),
+            // The same goes for the list of changes.
+            Command::Changes
+                if self.side == Some(Side::Changes) && !self.changes_focus.is_focused(window) =>
+            {
+                window.focus(&self.changes_focus, cx);
+                cx.notify();
+            }
+            Command::Changes => {
+                self.show_side(flip(Side::Changes, self.side), cx);
+                let next = if self.side.is_some() { &self.changes_focus } else { &self.focus };
+                window.focus(next, cx);
+            }
             Command::Bookmarks => self.show_side(flip(Side::Bookmarks, self.side), cx),
-            Command::NextTab => {
+            Command::NextTab | Command::PreviousTab => {
                 let Some(project) = self.current() else { return };
                 let tabs = &project.shown.tabs;
                 let at = tabs.iter().position(|tab| Some(&tab.path) == project.shown.file.as_ref());
-                let next = at.map_or(0, |at| (at + 1) % tabs.len());
+                let next = at.map_or(0, |at| turn(at, tabs.len(), command == Command::NextTab));
                 if let Some(path) = tabs.get(next).map(|tab| tab.path.clone()) {
                     self.pick(&path, None, cx);
                 }
@@ -532,6 +643,26 @@ impl Khana {
             },
             Command::Git => self.show_side(flip(Side::Git, self.side), cx),
         }
+    }
+
+    /// Goes to the project next to the open one, also through the groups.
+    fn turn_project(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let all: Vec<PathBuf> = self.workspace.projects().cloned().collect();
+        let Some(at) = all.iter().position(|root| self.is_open(root)) else { return };
+        self.go_project(&all[turn(at, all.len(), forward)], cx);
+    }
+
+    /// Closes the list that is open, or else the message in the corner.
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popup.is_some() {
+            return self.close_popup(window, cx);
+        }
+        cx.notify();
+        if self.notice.take().is_some() || self.toast.take().is_some() || self.put_off_update() {
+            return;
+        }
+        // Then the key is for somebody else.
+        cx.propagate();
     }
 
     pub fn toggle_follow(&mut self, cx: &mut Context<Self>) {
@@ -578,7 +709,7 @@ impl Khana {
             if !twice {
                 self.shift = Some(Instant::now());
             } else if let Some(command) = self.recording.take() {
-                self.change_settings(cx, |settings| settings.keys.set(command, DOUBLE_SHIFT));
+                self.give_key(command, DOUBLE_SHIFT, cx);
             } else if let Some((command, ..)) =
                 COMMANDS.iter().find(|it| self.settings.keys.key(it.0) == DOUBLE_SHIFT)
             {
@@ -653,6 +784,11 @@ impl Khana {
     }
 }
 
+/// The place after or before `at` in a round of `count`.
+fn turn(at: usize, count: usize, forward: bool) -> usize {
+    (at + if forward { 1 } else { count - 1 }) % count
+}
+
 pub fn base_name(base: crate::core::git::Base) -> &'static str {
     use crate::core::git::Base;
     match base {
@@ -705,7 +841,6 @@ impl Render for Khana {
             .key_context("Khana")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, run: &Run, window, cx| this.run(run.0, window, cx)))
-            .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.open_folder(window, cx)))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 this.ask_first(&this.roots(), window, cx, |_, _, cx| cx.quit());
             }))
@@ -784,7 +919,6 @@ fn bind_keys(keys: &Keys, cx: &mut App) {
     let quiet = Some("!Terminal && !Editor");
     let mut all = vec![
         bind("secondary-q", Quit, None, cx),
-        bind("secondary-o", OpenFolder, Some("!Terminal"), cx),
         bind("tab", FocusNext, quiet, cx),
         bind("shift-tab", FocusPrevious, quiet, cx),
     ];
@@ -801,8 +935,6 @@ fn bind_keys(keys: &Keys, cx: &mut App) {
             continue;
         }
         let context = match command {
-            Command::Next | Command::Previous | Command::Toggle | Command::Viewed => quiet,
-            Command::Follow | Command::Wrap | Command::Bookmark | Command::NextTab => quiet,
             // A shell uses many of these keys itself, but there has to be a way out of it.
             Command::Terminal
             | Command::Project
@@ -810,17 +942,42 @@ fn bind_keys(keys: &Keys, cx: &mut App) {
             | Command::Git
             | Command::Structure
             | Command::Bookmarks
+            | Command::Pulls
             | Command::Problems
+            | Command::BottomPanel
             | Command::Larger
             | Command::Smaller => None,
-            _ => Some("!Terminal"),
+            // These are for while the user writes, or do not get in the way of it.
+            Command::Palette
+            | Command::Action
+            | Command::Files
+            | Command::Symbols
+            | Command::Text
+            | Command::Line
+            | Command::Definition
+            | Command::Edit
+            | Command::Save
+            | Command::Cancel
+            | Command::Commit
+            | Command::SidePanel
+            | Command::Settings
+            | Command::Open
+            | Command::CloseProject
+            | Command::NextProject
+            | Command::PreviousProject
+            | Command::CloseTab
+            | Command::Rename => Some("!Terminal"),
+            _ => quiet,
         };
         all.push(bind(key, Run(*command), context, cx));
     }
-    if !keys.jetbrains() {
-        // `Ctrl+Tab` goes to the last used tab in VS Code. These two go to the next one, as here.
-        let next = if cfg!(target_os = "macos") { "cmd-shift-]" } else { "ctrl-pagedown" };
-        all.push(bind(next, Run(Command::NextTab), quiet, cx));
+    // The keys most Mac programs have for this. gpui knows `Shift+]` as the sign it writes.
+    let more = if cfg!(target_os = "macos") { ["cmd-}", "cmd-{"] } else { ["ctrl-pagedown", "ctrl-pageup"] };
+    for (key, command) in more.into_iter().zip([Command::NextTab, Command::PreviousTab]) {
+        // A key the user has given to something else goes first.
+        if COMMANDS.iter().all(|it| keys.key(it.0) != key) {
+            all.push(bind(key, Run(command), quiet, cx));
+        }
     }
     cx.bind_keys(all.into_iter().flatten());
 }
@@ -834,7 +991,9 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("Quit Khana", Quit),
         ]),
         Menu::new("File").items([
-            MenuItem::action("Open Project…", OpenFolder),
+            MenuItem::action("Open Project…", Run(Command::Open)),
+            MenuItem::action("Close Project", Run(Command::CloseProject)),
+            MenuItem::separator(),
             MenuItem::action("Go to File…", Run(Command::Files)),
             MenuItem::action("Close File Tab", Run(Command::CloseTab)),
         ]),
@@ -846,14 +1005,27 @@ fn menus() -> Vec<Menu> {
             MenuItem::os_action("Copy", Copy, OsAction::Copy),
             MenuItem::os_action("Paste", Paste, OsAction::Paste),
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action("Edit This File", Run(Command::Edit)),
+            MenuItem::action("Cancel the Edit", Run(Command::Cancel)),
         ]),
         Menu::new("Review").items([
             MenuItem::action("Next Change", Run(Command::Next)),
             MenuItem::action("Previous Change", Run(Command::Previous)),
+            MenuItem::separator(),
+            MenuItem::action("Accept This Change", Run(Command::Accept)),
+            MenuItem::action("Reject This Change", Run(Command::Reject)),
+            MenuItem::action("Take Back Accept or Reject", Run(Command::Restore)),
             MenuItem::action("Mark File as Viewed", Run(Command::Viewed)),
+            MenuItem::separator(),
+            MenuItem::action("Commit…", Run(Command::Commit)),
             MenuItem::action("Follow the Agent", Run(Command::Follow)),
         ]),
         Menu::new("View").items([
+            MenuItem::action("Unified", Run(Command::Unified)),
+            MenuItem::action("Side by Side", Run(Command::Split)),
+            MenuItem::action("Code", Run(Command::Code)),
+            MenuItem::separator(),
             MenuItem::action("Larger Text", Run(Command::Larger)),
             MenuItem::action("Smaller Text", Run(Command::Smaller)),
         ]),

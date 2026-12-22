@@ -6,12 +6,12 @@ use gpui::accesskit::Role;
 use gpui::{AnyElement, Context, Focusable, IntoElement, PromptLevel, Window, div, prelude::*, px};
 use serde::{Deserialize, Serialize};
 
-use super::Khana;
 use super::code::Want;
 use super::kit::{icon_button, line, note, tap, theme};
 use super::servers::State;
 use super::side::file_name;
 use super::terminal::{Terminal, TerminalEvent};
+use super::{Command, Khana};
 use crate::core::lsp::Severity;
 use crate::icons::Icon;
 
@@ -27,6 +27,7 @@ pub enum Bottom {
 
 impl Khana {
     pub fn show_bottom(&mut self, bottom: Option<Bottom>, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_bottom = self.bottom.unwrap_or(self.last_bottom);
         self.bottom = bottom;
         self.wake_terminal(cx);
         let terminal = self.front_terminal().map(|terminal| terminal.focus_handle(cx));
@@ -156,9 +157,14 @@ impl Khana {
                         )
                         .child(line(sub).flex_1().text_size(px(12.)).text_color(t.muted))
                         .child(
-                            icon_button("hide-bottom", Icon::Hide, 28., "Hide panel", t).on_click(
-                                cx.listener(|this, _, window, cx| this.show_bottom(None, window, cx)),
-                            ),
+                            icon_button(
+                                "hide-bottom",
+                                Icon::Hide,
+                                28.,
+                                self.hint("Hide panel", Command::BottomPanel),
+                                t,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| this.show_bottom(None, window, cx))),
                         ),
                 )
                 .child(body),

@@ -681,7 +681,8 @@ fn looking_at_a_change_ends_the_edit(cx: &mut TestAppContext) {
         assert!(screen.get(|khana| khana.editing.is_none()));
         assert!(disk(&project, "a.go").contains("mine\n"));
         screen.act(|khana, cx| khana.pick("a.go", None, cx));
-        assert_eq!(screen.hunks(), 3);
+        let text = |khana: &Khana| khana.current()?.open_document().map(|it| it.new.text.to_string());
+        assert!(screen.get(text).unwrap().contains("mine\n"));
     }
 }
 
@@ -1028,4 +1029,259 @@ fn an_edit_that_cannot_be_saved_is_kept(cx: &mut TestAppContext) {
     screen.act(|khana, cx| khana.pick("a.go", None, cx));
     assert!(here(&screen));
     assert_eq!(disk(&project, "a.go"), "agent\n");
+}
+
+fn focused(screen: &mut Screen, get: impl Fn(&Khana, &gpui::App) -> gpui::FocusHandle) -> bool {
+    let khana = screen.khana.clone();
+    screen.cx.update(|window, cx| get(khana.read(cx), cx).is_focused(window))
+}
+
+/// The window with both key sets, one after the other, and a way to press the keys of a command.
+fn with_both_sets(cx: &mut TestAppContext, test: impl Fn(&Fixture, &mut Screen, &dyn Fn(Command) -> String)) {
+    for keymap in [Keymap::JetBrains, Keymap::VsCode] {
+        let (project, data) = (two_changes(), TempDir::new().unwrap());
+        let mut screen = Screen::with(&[&project], &data, cx);
+        screen.act(|khana, cx| khana.change_settings(cx, |settings| settings.keys.keymap = keymap));
+        let keys = screen.get(|khana| khana.settings.keys.clone());
+        test(&project, &mut screen, &|command| keys.key(command).to_string());
+    }
+}
+
+#[gpui::test]
+fn the_view_changes_by_key(cx: &mut TestAppContext) {
+    with_both_sets(cx, |_, screen, key| {
+        for (command, view) in
+            [(Command::Split, View::Split), (Command::Code, View::Code), (Command::Unified, View::Unified)]
+        {
+            screen.keys(&key(command));
+            assert_eq!(screen.get(|khana| khana.view), view);
+        }
+        let look = |screen: &Screen| screen.get(|khana| (khana.settings.fold, khana.settings.wrap));
+        let (fold, wrap) = look(screen);
+        screen.keys(&key(Command::Fold));
+        screen.keys(&key(Command::Wrap));
+        assert_eq!(look(screen), (!fold, !wrap));
+        let theme = screen.get(|khana| khana.settings.theme);
+        screen.keys(&key(Command::Theme));
+        assert_ne!(screen.get(|khana| khana.settings.theme), theme);
+    });
+}
+
+#[gpui::test]
+fn a_review_needs_no_mouse(cx: &mut TestAppContext) {
+    with_both_sets(cx, |project, screen, key| {
+        let before = disk(project, "a.go");
+        screen.keys(&key(Command::Accept));
+        assert_eq!(screen.hunks(), 1);
+        screen.keys(&key(Command::Restore));
+        assert_eq!(screen.hunks(), 2);
+        screen.keys(&key(Command::Reject));
+        assert_ne!(disk(project, "a.go"), before);
+        screen.keys(&key(Command::Restore));
+        assert_eq!(disk(project, "a.go"), before);
+
+        let sort = screen.get(|khana| khana.settings.sort);
+        screen.keys(&key(Command::Sort));
+        assert!(screen.get(|khana| khana.settings.sort != sort));
+        screen.keys(&key(Command::Compare));
+        assert!(screen.get(|khana| matches!(khana.popup, Some(Popup::Menu(_)))));
+        screen.keys(&key(Command::Dismiss));
+        assert!(screen.get(|khana| khana.popup.is_none()));
+
+        // The first press asks for a message, the second one commits.
+        screen.keys(&key(Command::Commit));
+        assert_eq!(screen.get(|khana| khana.side), Some(Side::Changes));
+        assert_eq!(screen.changed().len(), 2);
+        screen.cx.simulate_input("By key");
+        screen.keys(&key(Command::Commit));
+        assert_eq!(screen.changed(), Vec::<String>::new());
+        project.write("a.go", "new\n");
+        screen.keys(&key(Command::FromNow));
+        assert_eq!(screen.get(|khana| khana.current().unwrap().listing.base), Base::Agent);
+    });
+}
+
+#[gpui::test]
+fn an_edit_starts_and_ends_by_key(cx: &mut TestAppContext) {
+    with_both_sets(cx, |project, screen, key| {
+        let before = disk(project, "a.go");
+        screen.keys(&key(Command::Edit));
+        screen.cx.simulate_input("mine\n");
+        assert_eq!(disk(project, "a.go"), before);
+        screen.cx.simulate_keystrokes(&key(Command::Save));
+        assert!(disk(project, "a.go").contains("mine\n"));
+        assert!(screen.get(|khana| khana.editing_here().is_some()));
+        screen.keys(&key(Command::Cancel));
+        assert_eq!((disk(project, "a.go"), screen.get(|khana| khana.editing.is_none())), (before, true));
+        screen.keys(&key(Command::Edit));
+        screen.cx.simulate_input("again\n");
+        screen.keys(&key(Command::Edit));
+        assert!(screen.get(|khana| khana.editing.is_none()));
+        assert!(disk(project, "a.go").contains("again\n"));
+    });
+}
+
+#[gpui::test]
+fn a_file_that_cannot_be_edited_says_so(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    fs::write(project.dir.path().join("logo.bin"), [0, 159, 146, 150, 0]).unwrap();
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.act(|khana, cx| khana.pick("logo.bin", None, cx));
+    screen.run(Command::Edit);
+    assert!(screen.get(|khana| khana.editing.is_none() && khana.notice.is_some()));
+}
+
+#[gpui::test]
+fn an_edit_does_not_start_behind_the_search(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.run(Command::Files);
+    let key = screen.get(|khana| khana.settings.keys.key(Command::Edit).to_string());
+    screen.keys(&key);
+    assert!(screen.get(|khana| khana.editing.is_none() != khana.popup.is_none()));
+}
+
+#[gpui::test]
+fn panels_and_lists_open_by_key(cx: &mut TestAppContext) {
+    with_both_sets(cx, |_, screen, key| {
+        screen.keys(&key(Command::Pulls));
+        assert_eq!(screen.get(|khana| khana.side), Some(Side::Pulls));
+        for side in [None, Some(Side::Pulls)] {
+            screen.keys(&key(Command::SidePanel));
+            assert_eq!(screen.get(|khana| khana.side), side);
+        }
+        screen.run(Command::Problems);
+        for bottom in [None, Some(Bottom::Problems)] {
+            screen.keys(&key(Command::BottomPanel));
+            assert_eq!(screen.get(|khana| khana.bottom), bottom);
+        }
+        screen.keys(&key(Command::Notifications));
+        assert!(screen.get(|khana| matches!(khana.popup, Some(Popup::Bell))));
+        screen.keys(&key(Command::Notifications));
+        assert!(screen.get(|khana| khana.popup.is_none()));
+        screen.keys(&key(Command::Usage));
+        assert!(screen.get(|khana| matches!(khana.popup, Some(Popup::Usage))));
+        screen.keys(&key(Command::Dismiss));
+        assert!(screen.get(|khana| khana.popup.is_none()));
+
+        let notify = screen.get(|khana| khana.settings.notify);
+        screen.keys(&key(Command::Notify));
+        assert_eq!(screen.get(|khana| khana.settings.notify), !notify);
+        for command in [Command::Server, Command::Update, Command::Rename, Command::MoveOut, Command::Ungroup]
+        {
+            screen.keys(&key(Command::Dismiss));
+            assert!(screen.get(|khana| khana.notice.is_none()));
+            screen.keys(&key(command));
+            assert!(screen.get(|khana| khana.notice.is_some()), "{command:?} has nothing to do and says so");
+        }
+    });
+}
+
+#[gpui::test]
+fn files_and_projects_change_by_key(cx: &mut TestAppContext) {
+    with_both_sets(cx, |project, screen, key| {
+        for path in ["a.go", "b.go", "same.go"] {
+            screen.act(|khana, cx| khana.pick(path, None, cx));
+        }
+        for (command, file) in [
+            (Command::NextTab, "a.go"),
+            (Command::PreviousTab, "same.go"),
+            (Command::PreviousTab, "b.go"),
+            (Command::CloseTab, "same.go"),
+        ] {
+            screen.keys(&key(command));
+            assert_eq!(screen.file().as_deref(), Some(file), "{command:?}");
+        }
+        let other = two_changes();
+        screen.add(&other);
+        let open = |screen: &Screen| screen.get(|khana| khana.workspace.open.clone());
+        for (command, now) in [
+            (Command::NextProject, project),
+            (Command::NextProject, &other),
+            (Command::PreviousProject, project),
+        ] {
+            screen.keys(&key(command));
+            assert_eq!(open(screen), Some(root(now)), "{command:?}");
+        }
+
+        let khana = screen.khana.clone();
+        let (from, to) = (root(&other), root(project));
+        screen.cx.update(|window, cx| khana.update(cx, |khana, cx| khana.join(&from, &to, window, cx)));
+        screen.settle();
+        screen.keys("escape");
+        screen.keys(&key(Command::Rename));
+        assert!(screen.get(|khana| khana.rename.is_some()));
+        screen.keys("escape");
+        screen.keys(&key(Command::MoveOut));
+        assert_eq!(screen.get(|khana| khana.workspace.slots.len()), 2);
+        screen.keys(&key(Command::CloseProject));
+        assert_eq!(screen.get(|khana| khana.workspace.projects().count()), 1);
+        screen.keys(&key(Command::Open));
+        screen.cx.simulate_path_prompt_response(|_| None);
+    });
+}
+
+#[gpui::test]
+fn the_list_of_changes_works_with_the_arrow_keys(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.act(|khana, _| khana.side = None);
+    screen.run(Command::Changes);
+    for (key, file) in [("down", "b.go"), ("down", "b.go"), ("up", "a.go"), ("end", "b.go"), ("home", "a.go")]
+    {
+        screen.keys(key);
+        assert_eq!(screen.file().as_deref(), Some(file), "{key}");
+    }
+    screen.keys("space");
+    assert_eq!(screen.get(|khana| khana.current().unwrap().viewed("a.go")), Viewed::Yes);
+    assert!(focused(&mut screen, |khana, _| khana.changes_focus.clone()));
+    screen.keys("enter");
+    assert!(screen.get(|khana| khana.editing_here().is_some()));
+}
+
+#[gpui::test]
+fn the_changes_get_the_focus_first_and_close_after_that(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.act(|khana, _| khana.side = Some(Side::Changes));
+    screen.run(Command::Changes);
+    assert_eq!(screen.get(|khana| khana.side), Some(Side::Changes));
+    screen.run(Command::Changes);
+    assert_eq!(screen.get(|khana| khana.side), None);
+}
+
+fn edit_file(screen: &mut Screen, path: &str) {
+    let khana = screen.khana.clone();
+    screen.cx.update(|window, cx| khana.update(cx, |khana, cx| khana.edit_file(path, window, cx)));
+}
+
+#[gpui::test]
+fn a_file_of_a_panel_opens_for_writing(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    for path in ["same.go", "a.go", "same.go"] {
+        edit_file(&mut screen, path);
+        screen.settle();
+        assert!(screen.get(|khana| khana.editing_here().is_some_and(|it| it.path == path)));
+    }
+    // A file the user has left in the meantime does not come back.
+    screen.act(|khana, cx| khana.close_tab("a.go", cx));
+    edit_file(&mut screen, "a.go");
+    screen.act(|khana, cx| khana.pick("b.go", None, cx));
+    screen.settle();
+    let shown = |khana: &Khana| khana.current().unwrap().open_document().map(|it| it.path.clone());
+    assert_eq!(screen.get(shown).as_deref(), Some("b.go"));
+    assert!(screen.get(|khana| khana.editing.is_none()));
+}
+
+#[gpui::test]
+fn the_cursor_of_an_edit_is_where_the_user_looks(cx: &mut TestAppContext) {
+    let (project, data) = (Fixture::with(&[("long.txt", &text(400, &[]))]), TempDir::new().unwrap());
+    project.write("long.txt", text(400, &[300]));
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.write();
+    let line = screen
+        .khana
+        .read_with(&screen.cx, |khana, cx| khana.editing.as_ref().unwrap().editor.read(cx).line());
+    assert!((280..=300).contains(&line), "{line}");
 }

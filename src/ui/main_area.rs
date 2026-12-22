@@ -40,6 +40,12 @@ impl Khana {
                 let on = project.pull.is_none() && project.shown.file.as_ref() == Some(&tab.path);
                 let status = project.change(&tab.path).map(|change| change.status);
                 let name = file_name(&tab.path).to_string();
+                let key = self.settings.keys.text(Command::CloseTab);
+                let close_text = match on || key.is_empty() {
+                    true => with_key(&format!("Close {name}"), key),
+                    false => format!("Close {name} ({key} when it is in front)"),
+                };
+                let menu = tab.path.clone();
                 let (pick, close, middle) = (tab.path.clone(), tab.path.clone(), tab.path.clone());
                 div()
                     .flex()
@@ -58,11 +64,22 @@ impl Khana {
                             .gap(px(8.))
                             .text_color(if on { t.strong } else { t.muted })
                             .hover(|style| style.text_color(t.strong))
-                            .tooltip(tip(tab.path.clone()))
+                            .tooltip(tip(format!(
+                                "{}\n{}",
+                                tab.path,
+                                self.hint("Next file", Command::NextTab)
+                            )))
                             .on_click(cx.listener(move |this, _, _, cx| this.pick(&pick, None, cx)))
                             .on_mouse_down(
                                 MouseButton::Middle,
                                 cx.listener(move |this, _, _, cx| this.close_tab(&middle, cx)),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                                    let items = this.file_items(&menu);
+                                    this.open_menu(event.position, items, window, cx);
+                                }),
                             )
                             .child(
                                 div()
@@ -79,7 +96,7 @@ impl Khana {
                             })),
                     )
                     .child(
-                        icon_button(("close", at), Icon::Close, 28., format!("Close {name}"), t)
+                        icon_button(("close", at), Icon::Close, 28., close_text, t)
                             .mr(px(6.))
                             .on_click(cx.listener(move |this, _, _, cx| this.close_tab(&close, cx))),
                     )
@@ -88,13 +105,14 @@ impl Khana {
                     })
             })
             .collect();
-        let choice = |label: &'static str, view: View| {
-            (label.into(), self.view == view, Self::press(cx, move |this, _, cx| this.set_view(view, cx)))
+        let choice = |label: &'static str, about: &str, view: View, command: Command| {
+            let press = Self::press(cx, move |this, _, cx| this.set_view(view, cx));
+            (label.into(), self.view == view, press, Some(self.hint(about, command)))
         };
         let views = [
-            choice("Unified", View::Unified),
-            choice("Side by side", View::Split),
-            choice("Code", View::Code),
+            choice("Unified", "Old and new code in one column", View::Unified, Command::Unified),
+            choice("Side by side", "Old and new code next to each other", View::Split, Command::Split),
+            choice("Code", "The file as it is now", View::Code, Command::Code),
         ];
         div()
             .flex()
@@ -223,13 +241,17 @@ impl Khana {
                         .child(
                             button("reject", "Reject", t)
                                 .text_color(t.removed)
-                                .tooltip(tip("Put the old code back for this change"))
+                                .tooltip(tip(
+                                    self.hint("Put the old code back for this change", Command::Reject)
+                                ))
                                 .on_click(cx.listener(|this, _, _, cx| this.resolve(false, cx))),
                         )
                         .child(
                             button("accept", "Accept", t)
                                 .text_color(t.added)
-                                .tooltip(tip("Keep this change and take it off the list"))
+                                .tooltip(tip(
+                                    self.hint("Keep this change and take it off the list", Command::Accept)
+                                ))
                                 .on_click(cx.listener(|this, _, _, cx| this.resolve(true, cx))),
                         ),
                 )
@@ -244,7 +266,11 @@ impl Khana {
                 .gap(px(4.))
                 .text_color(t.text)
                 .child(text)
-                .child(link("restore", "Restore", t).on_click(cx.listener(|this, _, _, cx| this.restore(cx))))
+                .child(
+                    link("restore", "Restore", t)
+                        .tooltip(tip(self.hint("Take it back", Command::Restore)))
+                        .on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
+                )
         });
         let edit = document.is_some_and(|document| document.can_edit()) && !editing;
         Some(
@@ -275,7 +301,12 @@ impl Khana {
                         |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
                             this.start_edit(window, cx);
                         };
-                    it.child(button("edit", "Edit", t).text_color(t.text).on_click(cx.listener(start)))
+                    it.child(
+                        button("edit", "Edit", t)
+                            .text_color(t.text)
+                            .tooltip(tip(self.hint("Write in this file", Command::Edit)))
+                            .on_click(cx.listener(start)),
+                    )
                 })
                 .when(editing, |it| {
                     it.child(
@@ -285,11 +316,14 @@ impl Khana {
                             .child(
                                 button("edit-cancel", "Cancel", t)
                                     .text_color(t.text)
-                                    .tooltip(tip("Put back the text from before this edit"))
+                                    .tooltip(tip(
+                                        self.hint("Put back the text from before this edit", Command::Cancel)
+                                    ))
                                     .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
                             )
                             .child(
                                 primary("edit-done", "Done", t)
+                                    .tooltip(tip(self.hint("Save and go back to reading", Command::Edit)))
                                     .on_click(cx.listener(|this, _, _, cx| this.finish_edit(cx))),
                             ),
                     )
@@ -405,7 +439,7 @@ impl Khana {
     /// The first thing a new user sees.
     fn welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open: super::Act = std::rc::Rc::new(|this, window, cx| this.open_folder(window, cx));
-        let key = if cfg!(target_os = "macos") { "⌘O" } else { "Ctrl+O" };
-        self.big_buttons("Open a project to start", vec![("Open a project folder", key.into(), open)], cx)
+        let key = self.settings.keys.text(Command::Open);
+        self.big_buttons("Open a project to start", vec![("Open a project folder", key, open)], cx)
     }
 }

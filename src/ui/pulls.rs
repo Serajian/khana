@@ -185,6 +185,7 @@ impl Khana {
 
     /// Reads a pull request from its server and shows its first change.
     pub fn open_pull(&mut self, pull: &Pull, cx: &mut Context<Self>) {
+        self.finish_edit(cx);
         self.leave(cx);
         self.follow = false;
         self.settings_view_diff();
@@ -523,12 +524,14 @@ impl Khana {
                     .px(px(8.))
                     .py(px(6.))
                     .child(div().text_size(px(12.)).text_color(t.muted).child("Compare with"))
-                    .child(select("pull-base", "Compare with", reading.into.clone(), t).on_click(
-                        cx.listener(|this, event: &ClickEvent, window, cx| {
-                            let items = this.current().map(|it| this.pull_bases(it)).unwrap_or_default();
-                            this.open_menu(event.position(), items, window, cx);
-                        }),
-                    )),
+                    .child(
+                        select("pull-base", "Compare with", reading.into.clone(), t)
+                            .tooltip(tip(self.hint("Compare with another branch", Command::Compare)))
+                            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                                let items = this.current().map(|it| this.pull_bases(it)).unwrap_or_default();
+                                this.open_menu(event.position(), items, window, cx);
+                            })),
+                    ),
             )
             .when(!reading.ready, |it| it.child(note("Reading its changes…", t)))
             .when(reading.ready && reading.changes.is_empty(), |it| {
@@ -595,13 +598,16 @@ impl Khana {
                         .gap(px(4.))
                         .child(
                             button("pull-browser", "Open in browser", t)
+                                .tooltip(tip(
+                                    self.hint("Open this pull request in the browser", Command::Browser)
+                                ))
                                 .text_color(t.text)
                                 .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
                         )
                         .child(
                             button("pull-close", "Close", t)
                                 .text_color(t.text)
-                                .tooltip(tip("Back to your own files"))
+                                .tooltip(tip(self.hint("Back to your own files", Command::CloseTab)))
                                 .on_click(cx.listener(move |this, _, _, cx| this.close_pull(&root, cx))),
                         ),
                 ),

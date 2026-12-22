@@ -11,7 +11,7 @@ use gpui::{
 
 use super::editor::{Editor, EditorEvent};
 use super::kit::{dot, icon, line, tap, theme, tip};
-use super::{Command, Khana, Popup, Rename, counted};
+use super::{Command, Khana, Rename, counted};
 use crate::core::workspace::Slot;
 use crate::icons::Icon;
 
@@ -45,6 +45,11 @@ impl Render for DragLabel {
 }
 
 impl Khana {
+    /// What a button does, with the keys that do the same.
+    pub fn hint(&self, text: &str, command: Command) -> String {
+        with_key(text, self.settings.keys.text(command))
+    }
+
     pub fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let mac = cfg!(target_os = "macos");
@@ -111,7 +116,7 @@ impl Khana {
                     .bg(t.chrome)
                     .hover(|style| style.bg(t.sel))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .tooltip(tip("Open a project folder"))
+                    .tooltip(tip(self.hint("Open a project folder", Command::Open)))
                     .on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx)))
                     .child(icon(Icon::Add).text_color(t.muted)),
             )
@@ -123,7 +128,7 @@ impl Khana {
                     .gap(px(8.))
                     .hover(|style| style.bg(t.sel))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .tooltip(tip(search))
+                    .tooltip(tip(self.hint(search, Command::Palette)))
                     .on_click(cx.listener(|this, _, window, cx| this.run(Command::Palette, window, cx)))
                     .child(icon(Icon::Search).text_color(t.text))
                     .child(div().text_color(t.muted).whitespace_nowrap().child(keys.text(Command::Palette))),
@@ -156,12 +161,12 @@ impl Khana {
                             .aria_label(format!("Notifications, {count} new"))
                             .hover(|style| style.bg(t.sel))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .tooltip(tip("Notifications"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.popup = Some(Popup::Bell);
-                                this.toast = None;
-                                cx.notify();
-                            }))
+                            .tooltip(tip(self.hint("Notifications", Command::Notifications)))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.run(Command::Notifications, window, cx)
+                                }),
+                            )
                             .child(icon(Icon::Bell).text_color(t.text)),
                     )
                     .children(badge),
@@ -210,10 +215,11 @@ impl Khana {
                     round("maximize", "Maximize", Icon::Maximize)
                         .on_click(|_, window, _| window.zoom_window()),
                 )
-                .child(
-                    round("close", "Close window", Icon::CloseWindow)
-                        .on_click(|_, window, _| window.remove_window()),
-                ),
+                .child(round("close", "Close window", Icon::CloseWindow).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.ask_first(&this.roots(), window, cx, |_, window, _| window.remove_window());
+                    },
+                ))),
         )
     }
 
@@ -286,6 +292,23 @@ impl Khana {
                 first.display()
             ),
         };
+        let help = format!("{help}\n{}", self.hint("Next project", Command::NextProject));
+        let close = (on && !group).then(|| {
+            let root = first.clone();
+            super::kit::icon_button(
+                ("close-project", slot),
+                Icon::Close,
+                24.,
+                self.hint(&format!("Close {name}"), Command::CloseProject),
+                t,
+            )
+            .mr(px(-6.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_project(&root, window, cx);
+            }))
+        });
         tap(("project", slot), format!("{name}, {meta}"), t)
             .role(gpui::accesskit::Role::Tab)
             .aria_selected(on)
@@ -360,6 +383,7 @@ impl Khana {
                 true => dot(8., color),
                 false => dot(7., color).absolute().top(px(5.)).right(px(5.)),
             }))
+            .children(close)
     }
 
     /// The projects of the open group.
@@ -388,7 +412,7 @@ impl Khana {
                 .hover(|style| style.bg(t.sel))
                 .text_color(t.strong)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .tooltip(tip("Rename group"))
+                .tooltip(tip(self.hint("Rename group", Command::Rename)))
                 .on_click(cx.listener(move |this, _, window, cx| this.start_rename(slot, window, cx)))
                 .child(name.clone())
                 .into_any_element(),
@@ -402,6 +426,7 @@ impl Khana {
                 let label = self.workspace.label(root);
                 let mark = if fresh { Some(t.accent) } else { (count > 0).then_some(t.modified) };
                 let (pick, menu, drag) = (root.clone(), root.clone(), SharedString::from(label.clone()));
+                let close = root.clone();
                 tap(("sub", at), format!("{label}, {state}"), t)
                     .role(gpui::accesskit::Role::Tab)
                     .aria_selected(on)
@@ -418,7 +443,10 @@ impl Khana {
                     .when(!on, |it| it.hover(|style| style.bg(t.sel)))
                     .text_color(if on { t.strong } else { t.muted })
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .tooltip(tip(format!("{state}. Drag to the top row to take it out of the group.")))
+                    .tooltip(tip(format!(
+                        "{state}. Drag to the top row to take it out of the group.\n{}",
+                        self.hint("Next project", Command::NextProject)
+                    )))
                     .on_drag(SubDrag(root.clone()), move |_, _, _, cx| cx.new(|_| DragLabel(drag.clone())))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -428,8 +456,20 @@ impl Khana {
                         }),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.go_project(&pick, cx)))
-                    .child(label)
+                    .child(label.clone())
                     .children(mark.map(|color| dot(7., color)))
+                    .when(on, |it| {
+                        let about = self.hint(&format!("Close {label}"), Command::CloseProject);
+                        it.child(
+                            super::kit::icon_button(("close-sub", at), Icon::Close, 22., about, t)
+                                .mr(px(-6.))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_project(&close, window, cx);
+                                })),
+                        )
+                    })
             })
             .collect();
         Some(
@@ -471,6 +511,27 @@ impl Khana {
         self.leave(cx);
         self.workspace.move_out(project);
         self.arrive(cx);
+    }
+
+    pub fn ungroup(&mut self, slot: usize, cx: &mut Context<Self>) {
+        self.workspace.ungroup(slot);
+        self.remember(cx);
+        cx.notify();
+    }
+
+    /// Does something with the group of the open project.
+    pub fn run_group(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.workspace.open.clone() else { return };
+        let group = |slot: &usize| matches!(self.workspace.slots[*slot], Slot::Group { .. });
+        let Some(slot) = self.workspace.slot_of(&open).filter(group) else {
+            let text = "This project is not in a group. Drag its tab onto another project to make one.";
+            return self.fail(text, cx);
+        };
+        match command {
+            Command::Rename => self.start_rename(slot, window, cx),
+            Command::MoveOut => self.move_out(&open, cx),
+            _ => self.ungroup(slot, cx),
+        }
     }
 
     pub fn start_rename(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) {

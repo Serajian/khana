@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
-use gpui::{Context, Entity, Focusable, SharedString, Task, Window, prelude::*};
+use gpui::{AnyWindowHandle, Context, Entity, Focusable, SharedString, Task, Window, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use super::Khana;
@@ -101,6 +101,8 @@ pub struct Project {
     scanning: bool,
     again: bool,
     loading: Option<Task<()>>,
+    /// The user wants to write in the file that is being read, in this window.
+    edit_in: Option<AnyWindowHandle>,
     _live: Option<Task<()>>,
     _message: gpui::Subscription,
 }
@@ -175,6 +177,7 @@ impl Khana {
             Ok(root) if root.is_dir() => root,
             _ => return self.fail(format!("{} is not a folder", path.display()), cx),
         };
+        self.finish_edit(cx);
         self.leave(cx);
         if !self.projects.contains_key(&root) {
             self.start_project(root.clone(), Shown::default(), window, cx);
@@ -228,6 +231,7 @@ impl Khana {
             scanning: false,
             again: false,
             loading: None,
+            edit_in: None,
             _live: None,
             _message,
         };
@@ -495,6 +499,7 @@ impl Khana {
         self.leave(cx);
         let Some(project) = self.current_mut() else { return };
         let was_reading = project.pull.take().is_some();
+        project.edit_in = None;
         if !project.shown.tabs.iter().any(|tab| tab.path == path) {
             project.shown.tabs.push(Tab { path: path.into(), ..Default::default() });
         }
@@ -583,6 +588,7 @@ impl Khana {
         project.document = Some(document.clone());
         self.renew_edit(root, &document, cx);
         let Some(project) = self.projects.get_mut(root) else { return };
+        let edit_in = project.edit_in.take().filter(|_| is_open);
         let marks = project.marked_lines(&document.path);
         if is_open && project.pull.is_none() {
             self.code.update(cx, |code, cx| {
@@ -594,6 +600,12 @@ impl Khana {
             });
             self.show_problems(cx);
             self.feed_server(cx);
+        }
+        if let Some(window) = edit_in {
+            let khana = cx.entity();
+            cx.defer(move |cx| {
+                window.update(cx, |_, window, cx| khana.update(cx, |it, cx| it.start_edit(window, cx))).ok();
+            });
         }
         cx.notify();
     }
@@ -859,20 +871,29 @@ impl Khana {
         cx.notify();
     }
 
+    /// Opens a file to write in it, as soon as it has been read.
+    pub fn edit_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick(path, None, cx);
+        let Some(project) = self.current_mut() else { return };
+        match project.loading {
+            Some(_) => project.edit_in = Some(window.window_handle()),
+            None => self.start_edit(window, cx),
+        }
+    }
+
     pub fn start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing_here().is_some() || !self.save_edit(cx) {
             return;
         }
         let Some(project) = self.current().filter(|project| project.pull.is_none()) else { return };
-        let Some(document) = project.open_document().filter(|it| it.can_edit()) else { return };
+        let Some(document) = project.open_document() else { return };
+        if !document.can_edit() {
+            return self.fail(format!("{} cannot be edited here.", document.path), cx);
+        }
         let (root, path, disk) = (project.root.clone(), document.path.clone(), document.new.text.to_string());
-        let line = self
-            .code
-            .read(cx)
-            .place()
-            .and_then(|(row, _)| document.rows[row..].iter().find_map(|row| row.new));
+        let (line, byte) = self.code.read(cx).in_front().unwrap_or_default();
         let editor = cx.new(|cx| Editor::file(&plain(&disk), window, cx));
-        editor.update(cx, |editor, cx| editor.go_to_line(line.unwrap_or(0), cx));
+        editor.update(cx, |editor, cx| editor.go_to(line, byte, cx));
         cx.subscribe(&editor, |this, _, event, cx| match event {
             EditorEvent::Changed => this.save_soon(cx),
             EditorEvent::Save => drop(this.save_edit(cx)),
@@ -880,6 +901,7 @@ impl Khana {
             _ => {}
         })
         .detach();
+        self.popup = None;
         window.focus(&editor.focus_handle(cx), cx);
         self.editing = Some(super::Editing { root, path, first: disk.clone(), disk, editor, pause: None });
         self.follow = false;

@@ -4,8 +4,8 @@ use gpui::accesskit::Role;
 use gpui::{AnyElement, Context, Div, IntoElement, Stateful, Window, div, prelude::*, px};
 
 use super::bottom::TALL;
-use super::kit::{button, note, primary, shadow, tap, theme};
-use super::{Khana, Popup, Side, ago, counted};
+use super::kit::{button, note, primary, shadow, tap, theme, tip};
+use super::{Command, Khana, Popup, Side, ago, counted};
 use crate::theme::Theme;
 
 /// A message that lies over the window until somebody answers it.
@@ -32,12 +32,16 @@ impl Khana {
         let t = theme(cx);
         let buttons = || div().flex().gap(px(8.)).justify_end();
         let problem = self.notice.clone().map(|text| {
-            card("problem", t).child(div().line_height(px(19.)).child(text)).child(buttons().child(
-                button("problem-close", "Close", t).on_click(cx.listener(|this, _, _, cx| {
-                    this.notice = None;
-                    cx.notify();
-                })),
-            ))
+            card("problem", t).child(div().line_height(px(19.)).child(text)).child(
+                buttons().child(
+                    button("problem-close", "Close", t)
+                        .tooltip(tip(self.hint("Close this message", Command::Dismiss)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.notice = None;
+                            cx.notify();
+                        })),
+                ),
+            )
         });
         let news = self.toast.as_ref().filter(|_| !matches!(self.popup, Some(Popup::Palette(_))));
         let news = news.and_then(|root| self.notes.iter().find(|note| note.root == *root)).map(|note| {
@@ -57,12 +61,17 @@ impl Khana {
                 );
             card("news", t).child(text).child(
                 buttons()
-                    .child(button("news-later", "Later", t).on_click(cx.listener(|this, _, _, cx| {
-                        this.toast = None;
-                        cx.notify();
-                    })))
+                    .child(
+                        button("news-later", "Later", t)
+                            .tooltip(tip(self.hint("Close this message", Command::Dismiss)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toast = None;
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         primary("news-open", "Review changes", t)
+                            .tooltip(tip(self.hint("Go to this project", Command::News)))
                             .on_click(cx.listener(move |this, _, _, cx| this.review(&root, cx))),
                     ),
             )
@@ -90,7 +99,7 @@ impl Khana {
     }
 
     /// Goes to a project to look at what its agent did.
-    fn review(&mut self, root: &std::path::Path, cx: &mut Context<Self>) {
+    pub fn review(&mut self, root: &std::path::Path, cx: &mut Context<Self>) {
         self.show_side(Some(Side::Changes), cx);
         self.go_project(root, cx);
     }

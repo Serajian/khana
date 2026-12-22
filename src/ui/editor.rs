@@ -126,10 +126,11 @@ impl Editor {
         cx.notify();
     }
 
-    /// Puts the cursor at a line and shows it.
-    pub fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
+    /// Puts the cursor into a line and shows it.
+    pub fn go_to(&mut self, line: usize, byte: usize, cx: &mut Context<Self>) {
         let line = &self.buffer.lines()[line.min(self.buffer.lines().len() - 1)];
-        self.buffer.select(line.start..line.start);
+        let at = (line.start + byte).min(line.end);
+        self.buffer.select(at..at);
         self.follow = true;
         cx.notify();
     }
@@ -723,7 +724,7 @@ mod tests {
     fn a_long_file_scrolls_to_the_cursor(cx: &mut TestAppContext) {
         let text = "line\n".repeat(5000);
         let (editor, mut cx) = open(cx, Some(&text));
-        editor.update(&mut cx, |it, cx| it.go_to_line(4000, cx));
+        editor.update(&mut cx, |it, cx| it.go_to(4000, 0, cx));
         cx.run_until_parked();
         let (first, count) = editor.read_with(&cx, |it, _| (it.drawn[0].0, it.drawn.len()));
         assert!(first <= 4000 && first + count > 4000, "{first} {count}");

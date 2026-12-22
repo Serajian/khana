@@ -4,12 +4,12 @@ use gpui::accesskit::{Role, Toggled};
 use gpui::{ClickEvent, Context, IntoElement, Keystroke, Window, div, prelude::*, px};
 
 use super::code::View;
-use super::kit::{checkbox, heading, icon_button, link, ring, segments, select, tap, theme};
+use super::kit::{checkbox, heading, icon_button, link, ring, segments, select, tap, theme, tip};
 use super::menu::{Item, item};
 use super::{Khana, Settings, TEXT_SIZES};
 use crate::core::update::VERSION;
 use crate::icons::Icon;
-use crate::keymap::{COMMANDS, Command, Keymap};
+use crate::keymap::{COMMANDS, Command, Keymap, PARTS};
 use crate::theme::ThemeId;
 
 /// A pressed key the way the keymap writes it, when it can be a shortcut.
@@ -62,11 +62,23 @@ impl Khana {
             _ => {
                 if let (Some(key), Some(command)) = (written(press), self.recording) {
                     self.recording = None;
-                    self.change_settings(cx, |settings| settings.keys.set(command, &key));
+                    self.give_key(command, &key, cx);
                 }
             }
         }
         cx.notify();
+    }
+
+    /// Gives a command its keys, and says which command has lost them.
+    pub fn give_key(&mut self, command: Command, key: &str, cx: &mut Context<Self>) {
+        let had =
+            |it: &&(Command, &'static str, [&str; 4])| it.0 != command && self.settings.keys.key(it.0) == key;
+        let lost = COMMANDS.iter().find(had).map(|it| it.1);
+        self.change_settings(cx, |settings| settings.keys.set(command, key));
+        if let Some(name) = lost {
+            let key = self.settings.keys.text(command);
+            self.fail(format!("{key} was for “{name}”, which has no keys now."), cx);
+        }
     }
 
     pub fn settings_panel(&self, _: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -120,12 +132,23 @@ impl Khana {
 
         let split = now.diff == View::Split;
         let diffs = [
-            ("Unified".into(), !split, Self::press(cx, |this, _, cx| this.set_view(View::Unified, cx))),
-            ("Side by side".into(), split, Self::press(cx, |this, _, cx| this.set_view(View::Split, cx))),
+            (
+                "Unified".into(),
+                !split,
+                Self::press(cx, |this, _, cx| this.set_view(View::Unified, cx)),
+                Some(self.hint("Old and new code in one column", Command::Unified)),
+            ),
+            (
+                "Side by side".into(),
+                split,
+                Self::press(cx, |this, _, cx| this.set_view(View::Split, cx)),
+                Some(self.hint("Old and new code next to each other", Command::Split)),
+            ),
         ];
 
-        let toggle = |label: &'static str, on: bool, flip: fn(&mut Settings)| {
+        let toggle = |label: &'static str, on: bool, about: Option<String>, flip: fn(&mut Settings)| {
             tap(label, label, t)
+                .when_some(about, |it, about| it.tooltip(tip(about)))
                 .role(Role::CheckBox)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .gap(px(10.))
@@ -134,10 +157,15 @@ impl Khana {
                 .child(checkbox("box", label, on, t).tab_stop(false))
                 .child(label)
         };
+        let keys = |command: Command| Some(now.keys.text(command)).filter(|key| !key.is_empty());
         let toggles = [
-            toggle("Wrap long lines", now.wrap, |settings| settings.wrap = !settings.wrap),
-            toggle("Hide unchanged lines", now.fold, |settings| settings.fold = !settings.fold),
-            toggle("Notify me when an agent finishes", now.notify, |settings| {
+            toggle("Wrap long lines", now.wrap, keys(Command::Wrap), |settings| {
+                settings.wrap = !settings.wrap
+            }),
+            toggle("Hide unchanged lines", now.fold, keys(Command::Fold), |settings| {
+                settings.fold = !settings.fold
+            }),
+            toggle("Notify me when an agent finishes", now.notify, keys(Command::Notify), |settings| {
                 settings.notify = !settings.notify
             }),
         ];
@@ -145,7 +173,7 @@ impl Khana {
             .gap(px(2.))
             .child(heading("Updates", t))
             .when(self.place.is_some(), |it| {
-                it.child(toggle("Look for a new version once a day", now.updates, |settings| {
+                it.child(toggle("Look for a new version once a day", now.updates, None, |settings| {
                     settings.updates = !settings.updates
                 }))
             })
@@ -159,6 +187,7 @@ impl Khana {
                     .when(self.place.is_some(), |it| {
                         it.child(
                             link("check-now", "Check now", t)
+                                .tooltip(tip(self.hint("Look for a new version", Command::Update)))
                                 .on_click(cx.listener(|this, _, _, cx| this.look_for_update(true, cx))),
                         )
                     }),
@@ -187,9 +216,15 @@ impl Khana {
                 "JetBrains".into(),
                 keys.keymap == Keymap::JetBrains,
                 change(|it| it.keys.keymap = Keymap::JetBrains),
+                None,
             ),
-            ("VS Code".into(), keys.keymap == Keymap::VsCode, change(|it| it.keys.keymap = Keymap::VsCode)),
-            ("Custom".into(), custom, change(|it| it.keys.keymap = Keymap::Custom)),
+            (
+                "VS Code".into(),
+                keys.keymap == Keymap::VsCode,
+                change(|it| it.keys.keymap = Keymap::VsCode),
+                None,
+            ),
+            ("Custom".into(), custom, change(|it| it.keys.keymap = Keymap::Custom), None),
         ];
         let base = keys.base;
         let base_name = if base == Keymap::VsCode { "VS Code" } else { "JetBrains" };
@@ -234,28 +269,28 @@ impl Khana {
                 .border_color(t.border)
                 .text_size(px(12.))
         };
-        let shortcuts = COMMANDS.iter().filter_map(|(command, label, _)| {
+        let shortcuts = COMMANDS.iter().map(|(command, label, _)| {
             let waiting = self.recording == Some(*command);
             let text = match keys.text(*command) {
                 _ if waiting => "Press keys…".into(),
-                text if !text.is_empty() => text,
-                _ if custom => "None".into(),
-                _ => return None,
+                text if text.is_empty() => "None".into(),
+                text => text,
             };
+            let part = PARTS.iter().find(|part| part.0 == *command);
             let label =
                 if *command == Command::Palette && !keys.jetbrains() { "Command palette" } else { *label };
             let (label, key) = row(label, text);
             let command = *command;
-            let change = custom.then(|| {
-                link(("change-key", command as usize), if waiting { "Cancel" } else { "Change" }, t)
-                    .aria_label(format!("Change keys: {label}"))
-                    .text_color(t.muted)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.recording = if this.recording == Some(command) { None } else { Some(command) };
-                        cx.notify();
-                    }))
-            });
-            Some(line().child(div().flex_1().child(label)).children(change).child(key))
+            let change = link(("change-key", command as usize), if waiting { "Cancel" } else { "Change" }, t)
+                .aria_label(format!("Change keys: {label}"))
+                .text_color(t.muted)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.recording = if this.recording == Some(command) { None } else { Some(command) };
+                    cx.notify();
+                }));
+            div()
+                .children(part.map(|part| heading(part.1, t).pt(px(14.)).pb(px(4.))))
+                .child(line().child(div().flex_1().child(label)).child(change).child(key))
         });
         let mac = cfg!(target_os = "macos");
         let fixed = [
@@ -263,13 +298,10 @@ impl Khana {
             row("Open or close folder", if mac { "→ ←" } else { "Right Left" }.into()),
         ]
         .map(|(label, key)| line().child(div().flex_1().child(label)).child(key));
-        let hint = custom.then(|| {
-            div()
-                .text_size(px(12.))
-                .line_height(px(18.))
-                .text_color(t.muted)
-                .child("Press Change, then the new keys. Backspace takes the keys away, Escape cancels.")
-        });
+        let more = if custom { "" } else { " Your first own keys make a Custom set out of this one." };
+        let hint = div().text_size(px(12.)).line_height(px(18.)).text_color(t.muted).child(format!(
+            "Press Change, then the new keys. Backspace takes the keys away, Escape cancels.{more}"
+        ));
 
         Some(
             div()
@@ -304,13 +336,17 @@ impl Khana {
                                 .child("Settings"),
                         )
                         .child(
-                            icon_button("close-settings", Icon::Close, 32., "Close settings", t)
-                                .mr(px(-8.))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.run(Command::Settings, window, cx)
-                                    }),
-                                ),
+                            icon_button(
+                                "close-settings",
+                                Icon::Close,
+                                32.,
+                                self.hint("Close settings", Command::Settings),
+                                t,
+                            )
+                            .mr(px(-8.))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.run(Command::Settings, window, cx)),
+                            ),
                         ),
                 )
                 .child(
@@ -337,7 +373,7 @@ impl Khana {
                         .child(heading("Keymap", t))
                         .child(segments("keymap", 34., true, keymaps, t))
                         .children(copied)
-                        .children(hint)
+                        .child(hint)
                         .child(div().flex().flex_col().children(shortcuts).children(fixed)),
                 ),
         )

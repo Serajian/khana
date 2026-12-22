@@ -276,6 +276,35 @@ impl CodeView {
         Some((row.new?, selection.to.byte))
     }
 
+    /// Where the user looks, as a line of the file on disk and a byte in it: the place that was clicked
+    /// last, or else the change in front, as long as they are on screen. Otherwise the first line on screen.
+    pub fn in_front(&self) -> Option<(usize, usize)> {
+        let rows = &self.document.as_ref()?.rows;
+        let row = if self.wrapped_for.is_none() {
+            // A new text that is not laid out yet.
+            match self.want? {
+                Want::Row(row, _) => row,
+                Want::Hunk(hunk) => rows.iter().position(|row| row.hunk == Some(hunk)).unwrap_or(0),
+                Want::Line(line) => rows.iter().position(|row| row.new == Some(line)).unwrap_or(0),
+            }
+        } else {
+            let y = f32::from(self.scroll.y) - EDGE;
+            let page = y..y + f32::from(self.bounds.size.height);
+            let seen = |visual: &usize| self.tops.get(*visual).is_some_and(|top| page.contains(top));
+            if let Some(caret) = self.selection.filter(|it| seen(&it.to.visual)).and_then(|_| self.caret()) {
+                return Some(caret);
+            }
+            let first = || self.tops.partition_point(|top| *top < y);
+            match *self.visuals.get(self.find(Want::Hunk(self.hunk)).filter(seen).unwrap_or_else(first))? {
+                Visual::Fold { start, len } => start + len,
+                Visual::Line { left, right } => right.or(left)?,
+            }
+        };
+        let (above, below) = rows.split_at(row.min(rows.len()));
+        let line = below.iter().find_map(|row| row.new);
+        Some((line.or_else(|| above.iter().rev().find_map(|row| row.new))?, 0))
+    }
+
     fn panes(&self) -> usize {
         if self.view == View::Split { 2 } else { 1 }
     }
