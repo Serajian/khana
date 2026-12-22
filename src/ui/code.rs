@@ -210,8 +210,13 @@ impl CodeView {
             self.line = Some(line);
             self.unfolded = true;
         }
-        self.hunk = self.hunk.min(self.hunks().saturating_sub(1));
+        self.stand_on(self.hunk);
         cx.notify();
+    }
+
+    /// Makes a change the current one. The file can have fewer than before.
+    pub fn stand_on(&mut self, hunk: usize) {
+        self.hunk = hunk.min(self.hunks().saturating_sub(1));
     }
 
     pub fn set(&mut self, view: View, wrap: bool, fold: bool, cx: &mut Context<Self>) {
@@ -1031,6 +1036,7 @@ mod tests {
             added: 0,
             removed: 0,
             kind: Kind::Text,
+            program: false,
         };
         let sides = Sides { base: Some(base.into()), disk: Some(disk.into()) };
         Arc::new(Document::new("a.go", Some(change), sides))

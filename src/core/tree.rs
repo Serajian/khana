@@ -107,6 +107,7 @@ mod tests {
             added: 0,
             removed: 0,
             kind: Kind::Text,
+            program: false,
         }
     }
 

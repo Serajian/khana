@@ -52,11 +52,15 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
     })
 }
 
+/// Only for the user: the files in it hold code from private projects.
+pub fn make_folder(folder: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(folder)
+}
+
 /// Writes the whole file or nothing.
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let folder = path.parent().context("a file needs a folder")?;
-    // Only for the user: these files hold code from private projects.
-    DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+    make_folder(folder)?;
     let draft = path.with_extension(format!("{}.tmp", process::id()));
     fs::write(&draft, serde_json::to_vec(value)?)?;
     fs::rename(&draft, path)?;

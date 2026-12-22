@@ -45,6 +45,7 @@ use self::kit::{Look, UI_FONT, theme};
 use self::project::{Project, Shown, Sort};
 use self::servers::Helper;
 use crate::core::document::Document;
+use crate::core::instance::First;
 use crate::core::processes::{Monitor, Sample};
 use crate::core::store;
 use crate::core::workspace::Workspace;
@@ -819,7 +820,7 @@ pub fn prepare(cx: &mut App) {
 }
 
 /// Opens the window, with the project folders given on the command line.
-pub fn launch(paths: Vec<PathBuf>, cx: &mut App) {
+pub fn launch(paths: Vec<PathBuf>, first: Option<First>, cx: &mut App) {
     prepare(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus(menus());
@@ -847,7 +848,7 @@ pub fn launch(paths: Vec<PathBuf>, cx: &mut App) {
         window_decorations: Some(WindowDecorations::Client),
         ..Default::default()
     };
-    cx.open_window(options, move |window, cx| {
+    let window = cx.open_window(options, move |window, cx| {
         let khana = cx.new(|cx| {
             let mut khana = Khana::new(data, true, window, cx);
             for path in &paths {
@@ -865,6 +866,20 @@ pub fn launch(paths: Vec<PathBuf>, cx: &mut App) {
             }
         });
         khana
+    });
+    cx.spawn(async move |cx| {
+        let window = window.await?;
+        let Some(first) = first else { return Ok(()) };
+        while let Ok(paths) = first.asked.recv().await {
+            window.update(cx, |khana, window, cx| {
+                for path in &paths {
+                    khana.add_project(path, window, cx);
+                }
+                window.activate_window();
+                cx.activate(true);
+            })?;
+        }
+        anyhow::Ok(())
     })
     .detach_and_log_err(cx);
     cx.activate(true);

@@ -541,6 +541,43 @@ fn terminal_shows(khana: &Khana, root: &Path, text: &str, cx: &gpui::App) -> boo
 }
 
 #[gpui::test]
+fn an_old_place_does_not_stand_for_the_whole_file(cx: &mut TestAppContext) {
+    for accept in [false, true] {
+        let (project, data) = (two_changes(), TempDir::new().unwrap());
+        project.write("a.go", text(60, &[5, 20, 40, 55]));
+        let mut screen = Screen::with(&[&project], &data, cx);
+        screen.keys("f7 f7 f7");
+        assert_eq!((screen.file().as_deref(), screen.hunk()), (Some("a.go"), 3));
+        screen.act(|khana, cx| khana.pick("b.go", None, cx));
+        // The agent takes two of its four changes back while another file is in front.
+        screen.edit(&project, "a.go", &text(60, &[5, 20]));
+        screen.act(|khana, cx| khana.pick("a.go", None, cx));
+        assert_eq!((screen.hunk(), screen.hunks()), (1, 2));
+        screen.act(|khana, cx| khana.resolve(accept, cx));
+        assert_eq!(screen.hunks(), 1, "one change of two is left");
+        assert!(screen.changed().contains(&"a.go".to_string()));
+    }
+}
+
+#[gpui::test]
+fn escape_does_not_drop_an_edit(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    let khana = screen.khana.clone();
+    let start = |screen: &mut Screen| {
+        screen.cx.update(|window, cx| khana.update(cx, |khana, cx| khana.start_edit(window, cx)));
+        screen.settle();
+    };
+    start(&mut screen);
+    screen.keys("escape");
+    assert!(screen.get(|khana| khana.editing_here().is_none()), "nothing was written yet");
+    start(&mut screen);
+    screen.cx.simulate_input("mine");
+    screen.keys("escape");
+    assert!(screen.get(|khana| khana.editing_here().is_some() && khana.notice.is_some()));
+}
+
+#[gpui::test]
 fn every_project_has_its_own_terminal(cx: &mut TestAppContext) {
     let (one, two) = (two_changes(), two_changes());
     let data = TempDir::new().unwrap();

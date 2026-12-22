@@ -163,7 +163,17 @@ mod tests {
     }
 
     fn change(path: &str, status: Status, kind: Kind) -> Change {
-        Change { path: path.into(), from: None, status, old: None, new: None, added: 0, removed: 0, kind }
+        Change {
+            path: path.into(),
+            from: None,
+            status,
+            old: None,
+            new: None,
+            added: 0,
+            removed: 0,
+            kind,
+            program: false,
+        }
     }
 
     fn modified(base: &str, disk: &str) -> Document {

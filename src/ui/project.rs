@@ -536,7 +536,7 @@ impl Khana {
                 code.marks = marks;
                 code.show(Some(document), Some(want), cx);
                 if tab.seen && matches!(want, Want::Row(..)) {
-                    code.hunk = tab.hunk;
+                    code.stand_on(tab.hunk);
                 }
             });
         }
@@ -582,7 +582,7 @@ impl Khana {
                 code.marks = marks;
                 code.show(Some(document), want, cx);
                 if let Some(hunk) = hunk {
-                    code.hunk = hunk;
+                    code.stand_on(hunk);
                 }
             });
             self.show_problems(cx);
@@ -695,6 +695,10 @@ impl Khana {
         let Some(project) = self.current_mut().filter(ready) else { return };
         let Some(document) = project.open_document().cloned() else { return };
         let Some(change) = document.change.clone() else { return };
+        // Without a hunk the whole file is meant, and only a file without any can mean that.
+        if at >= document.hunks.len() && !document.hunks.is_empty() {
+            return;
+        }
         project.last = None;
         project.own.insert(change.path.clone(), Instant::now());
         let path = change.path.clone();
@@ -721,13 +725,12 @@ impl Khana {
     /// Takes back the last accept or reject.
     pub fn restore(&mut self, cx: &mut Context<Self>) {
         let Some(project) = self.current_mut() else { return };
-        if let Some((path, _)) = project.last.take() {
-            project.own.insert(path, Instant::now());
-        }
+        let Some((path, _)) = project.last.take() else { return };
+        project.own.insert(path.clone(), Instant::now());
         let root = project.root.clone();
         self.decide(
             cx,
-            |repo, review| review.restore(repo),
+            move |repo, review| review.restore(repo, &path),
             move |this, path, cx| {
                 if this.is_open(&root)
                     && this.current().is_some_and(|it| it.shown.file.as_ref() != Some(&path))
@@ -857,6 +860,7 @@ impl Khana {
         editor.update(cx, |editor, cx| editor.go_to_line(line.unwrap_or(0), cx));
         cx.subscribe(&editor, |this, _, event, cx| match event {
             EditorEvent::Save => this.save_edit(cx),
+            EditorEvent::Escape if this.keeps_edit(&this.roots(), cx) => this.ask_to_save(cx),
             EditorEvent::Escape => this.cancel_edit(cx),
             _ => {}
         })

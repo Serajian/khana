@@ -1,15 +1,17 @@
 //! Accepting and rejecting single changes, and taking either back.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::ops::Range;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::{fs, io};
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::diff::{Hunk, hunks};
-use super::git::{Base, CHANGED, Change, Kind, Repo};
+use super::git::{Base, CHANGED, Change, Kind, Repo, look};
 
 /// How many accepts and rejects can be undone.
 const MAX_STEPS: usize = 50;
@@ -74,11 +76,22 @@ enum Step {
         before: Option<Vec<u8>>,
         #[serde(with = "content")]
         after: Option<Vec<u8>>,
+        #[serde(default)]
+        program: bool,
     },
     Whole {
         change: Change,
         snapshot: String,
     },
+}
+
+impl Step {
+    fn path(&self) -> &str {
+        match self {
+            Step::Accept { path, .. } | Step::Reject { path, .. } => path,
+            Step::Whole { change, .. } => &change.path,
+        }
+    }
 }
 
 /// File content as a JSON string when it is text, or as numbers when not.
@@ -148,14 +161,16 @@ impl Review {
         let step = match hunk {
             Some(hunk) => {
                 let file = repo.root().join(&change.path);
+                look(repo.root(), &change.path)?;
                 if read(&file)? != seen.disk {
                     bail!("{} {CHANGED}", change.path);
                 }
                 let disk = seen.disk.as_deref().unwrap_or_default();
                 let after = reject(seen.base.as_deref().unwrap_or_default(), disk, hunk);
                 let after = if after.is_empty() { seen.base.clone().and(Some(after)) } else { Some(after) };
-                write(&file, after.as_deref())?;
-                Step::Reject { path: change.path.clone(), before: seen.disk.clone(), after }
+                write(&file, after.as_deref(), change.program)?;
+                let (path, before) = (change.path.clone(), seen.disk.clone());
+                Step::Reject { path, before, after, program: change.program }
             }
             None => Step::Whole { change: change.clone(), snapshot: repo.take_back(self.base, change)? },
         };
@@ -171,9 +186,11 @@ impl Review {
         !self.steps.is_empty()
     }
 
-    /// Undoes the last accept or reject and names its file.
-    pub fn restore(&mut self, repo: &Repo) -> Result<String> {
-        let Some(step) = self.steps.last() else { bail!("There is nothing to restore") };
+    /// Undoes the last accept or reject, if it was in the file the user was offered this for.
+    pub fn restore(&mut self, repo: &Repo, offered: &str) -> Result<String> {
+        let Some(step) = self.steps.last().filter(|step| step.path() == offered) else {
+            bail!("There is nothing to restore in {offered}")
+        };
         let path = match step.clone() {
             Step::Accept { base, path, before, after } => {
                 let accepted = &mut self.decided.entry(base).or_default().accepted;
@@ -185,8 +202,9 @@ impl Review {
                 }
                 path
             }
-            Step::Reject { path, before, after } => {
+            Step::Reject { path, before, after, program } => {
                 let file = repo.root().join(&path);
+                look(repo.root(), &path)?;
                 let now = read(&file)?;
                 let text = match (&now, &before, &after) {
                     _ if now == after => before,
@@ -196,7 +214,7 @@ impl Review {
                 if text.is_none() && now != after {
                     bail!("{path} has changed too much to restore this");
                 }
-                write(&file, text.as_deref())?;
+                write(&file, text.as_deref(), program)?;
                 self.own.insert(path.clone());
                 path
             }
@@ -306,14 +324,16 @@ pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// Writes in place, so the file keeps its permissions.
-pub(super) fn write(path: &Path, text: Option<&[u8]>) -> Result<()> {
+/// Writes in place, so the file keeps its permissions. Only a new one asks whether it is a program.
+pub(super) fn write(path: &Path, text: Option<&[u8]>, program: bool) -> Result<()> {
     match text {
         Some(text) => {
             if let Some(folder) = path.parent() {
                 fs::create_dir_all(folder)?;
             }
-            fs::write(path, text)?;
+            let mode = if program { 0o777 } else { 0o666 };
+            let mut options = OpenOptions::new();
+            options.write(true).create(true).truncate(true).mode(mode).open(path)?.write_all(text)?;
         }
         None => fs::remove_file(path)?,
     }
@@ -373,6 +393,7 @@ mod tests {
     use super::super::git::{Base, tests::Fixture};
     use super::*;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     const TEXT: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
     const EDITED: &str = "ONE\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n";
@@ -418,7 +439,8 @@ mod tests {
         }
 
         fn restore(&mut self) -> String {
-            self.review.restore(&self.repo).unwrap()
+            let path = self.review.steps.last().unwrap().path().to_string();
+            self.review.restore(&self.repo, &path).unwrap()
         }
 
         fn read(&self, path: &str) -> Option<String> {
@@ -654,5 +676,153 @@ mod tests {
         let before = b"x\nnew\ny\n";
         let after = b"x\ny\n";
         assert_eq!(restore(b"x\ny\nx\ny\n", before, after), None);
+    }
+
+    /// Everything on disk below a folder, with `*` after the name of a program.
+    fn all(folder: &Path) -> BTreeMap<String, String> {
+        let mut found = BTreeMap::new();
+        for entry in fs::read_dir(folder).unwrap().flatten().filter(|it| it.file_name() != ".git") {
+            let name = entry.file_name().into_string().unwrap();
+            let meta = entry.metadata().unwrap();
+            if meta.is_dir() {
+                found.extend(
+                    all(&entry.path()).into_iter().map(|(path, text)| (format!("{name}/{path}"), text)),
+                );
+            } else {
+                let star = if meta.permissions().mode() & 0o100 != 0 && meta.is_file() { "*" } else { "" };
+                let text = String::from_utf8_lossy(&fs::read(entry.path()).unwrap_or_default()).into_owned();
+                found.insert(name + star, text);
+            }
+        }
+        found
+    }
+
+    /// Rejects the first hunk, or the whole file when it has none.
+    fn try_reject(desk: &mut Desk, path: &str) -> Result<()> {
+        let (change, sides, hunks) = desk.open(path);
+        desk.review.reject(&desk.repo, &change, &sides, hunks.first())
+    }
+
+    #[test]
+    fn rejecting_a_whole_file_never_clears_the_way() {
+        let refused = |desk: &mut Desk, path: &str| {
+            let before = all(desk.fixture.dir.path());
+            assert!(try_reject(desk, path).is_err(), "{path}");
+            assert_eq!(all(desk.fixture.dir.path()), before, "{path}");
+        };
+        // A database that git has let go of, but that is still in use.
+        let mut desk = Desk::new(&[("dev.db", "v1\0")]);
+        desk.fixture.git(&["rm", "-q", "--cached", "dev.db"]);
+        desk.fixture.write(".gitignore", "dev.db\n");
+        desk.fixture.write("dev.db", "v2 with my data\0");
+        refused(&mut desk, "dev.db");
+        // The old name is taken by a file that git ignores.
+        let mut desk = Desk::new(&[(".env", TEXT)]);
+        desk.fixture.git(&["mv", ".env", ".env.example"]);
+        desk.fixture.write(".gitignore", ".env\n");
+        desk.fixture.write(".env", "KEY=secret\n");
+        refused(&mut desk, ".env.example");
+        // The file has become a folder with new files.
+        let mut desk = Desk::new(&[("deploy", TEXT), (".gitignore", ".env\n")]);
+        desk.fixture.remove("deploy");
+        desk.fixture.write("deploy/main.sh", TEXT);
+        desk.fixture.write("deploy/.env", "KEY=secret\n");
+        refused(&mut desk, "deploy/main.sh");
+        // The folder has become a new file.
+        let mut desk = Desk::new(&[("conf/b.bin", "x\0y")]);
+        fs::remove_dir_all(desk.fixture.dir.path().join("conf")).unwrap();
+        desk.fixture.write("conf", "all new work\n");
+        refused(&mut desk, "conf/b.bin");
+    }
+
+    #[test]
+    fn a_folder_that_is_a_link_now_is_not_followed() {
+        let mut desk = Desk::new(&[("conf/a.txt", TEXT)]);
+        let away = tempfile::tempdir().unwrap();
+        fs::write(away.path().join("a.txt"), "someone else's\n").unwrap();
+        fs::remove_dir_all(desk.fixture.dir.path().join("conf")).unwrap();
+        std::os::unix::fs::symlink(away.path(), desk.fixture.dir.path().join("conf")).unwrap();
+        assert!(try_reject(&mut desk, "conf/a.txt").is_err());
+        assert_eq!(fs::read_to_string(away.path().join("a.txt")).unwrap(), "someone else's\n");
+    }
+
+    #[test]
+    fn a_name_that_changed_only_its_case_loses_nothing() {
+        let long = "0123456789\n".repeat(200) + "\0";
+        let mut desk = Desk::new(&[("Logo.png", &long)]);
+        desk.fixture.git(&["mv", "Logo.png", "logo.png"]);
+        desk.fixture.write("logo.png", long.clone() + "my work");
+        let mine = all(desk.fixture.dir.path());
+        // Where both names are one file, git itself has to change the name.
+        match try_reject(&mut desk, "logo.png") {
+            Ok(()) => assert_eq!(desk.restore(), "logo.png"),
+            Err(error) => assert!(error.to_string().contains("Logo.png"), "{error}"),
+        }
+        assert_eq!(all(desk.fixture.dir.path()), mine);
+    }
+
+    #[test]
+    fn a_program_stays_a_program() {
+        let mut desk = Desk::new(&[("run.sh", TEXT)]);
+        let program = |desk: &Desk, path: &str| {
+            fs::set_permissions(desk.fixture.dir.path().join(path), fs::Permissions::from_mode(0o755))
+                .unwrap()
+        };
+        program(&desk, "run.sh");
+        desk.fixture.commit("Mode");
+        desk.fixture.remove("run.sh");
+        desk.reject("run.sh", 0);
+        assert!(all(desk.fixture.dir.path()).contains_key("run.sh*"));
+        desk.fixture.write("new.sh", TEXT);
+        program(&desk, "new.sh");
+        desk.reject("new.sh", 0);
+        assert!(!desk.fixture.dir.path().join("new.sh").exists());
+        desk.restore();
+        assert!(all(desk.fixture.dir.path()).contains_key("new.sh*"));
+    }
+
+    /// `git-lfs` keeps a short text in the repository and the real content somewhere else.
+    #[test]
+    fn a_file_that_git_lfs_keeps_gets_its_content_back() {
+        let store = tempfile::tempdir().unwrap();
+        let at = store.path().display();
+        let clean = format!("t={at}/in; cat > $t; h=$(git hash-object $t); cp $t {at}/$h; echo oid $h");
+        let smudge =
+            format!("read a h; if [ -n \"$GIT_LFS_SKIP_SMUDGE\" ]; then echo oid $h; else cat {at}/$h; fi");
+        fs::write(store.path().join("clean.sh"), clean).unwrap();
+        fs::write(store.path().join("smudge.sh"), smudge).unwrap();
+        let mut desk = Desk::new(&[(".gitattributes", "*.png filter=lfs -text\n*.csv filter=lfs -text\n")]);
+        for name in ["clean", "smudge"] {
+            desk.fixture.git(&["config", &format!("filter.lfs.{name}"), &format!("sh {at}/{name}.sh")]);
+        }
+        desk.fixture.git(&["config", "filter.lfs.required", "true"]);
+        let texts =
+            [("logo.png", "real \0 one", "real \0 two"), ("data.csv", "a,b\n1,2\n", "a,b\n1,2\n3,4\n")];
+        texts.iter().for_each(|it| desk.fixture.write(it.0, it.1));
+        desk.fixture.commit("Assets");
+        desk.repo = desk.fixture.repo();
+        for (path, old, new) in texts {
+            desk.fixture.write(path, new);
+            desk.reject(path, 0);
+            assert_eq!(desk.read(path).as_deref(), Some(old));
+            desk.restore();
+            assert_eq!(desk.read(path).as_deref(), Some(new));
+        }
+    }
+
+    #[test]
+    fn a_restore_for_one_file_leaves_the_others_alone() {
+        let mut desk = Desk::new(&[("a.txt", TEXT), ("b.txt", TEXT)]);
+        desk.fixture.write("a.txt", EDITED);
+        desk.fixture.write("b.txt", EDITED);
+        desk.reject("a.txt", 0);
+        desk.accept("b.txt", 0);
+        // With the commit, what was accepted in `b.txt` is no longer a step.
+        desk.fixture.commit("The agent commits");
+        desk.changes();
+        let before = all(desk.fixture.dir.path());
+        assert!(desk.review.restore(&desk.repo, "b.txt").is_err());
+        assert_eq!(all(desk.fixture.dir.path()), before);
+        assert!(desk.review.restore(&desk.repo, "a.txt").is_ok());
     }
 }

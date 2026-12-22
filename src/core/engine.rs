@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, bail};
 
 use super::document::Document;
-use super::git::{Base, CHANGED, Change, Kind, Repo, Scan};
+use super::git::{Base, CHANGED, Change, Kind, Repo, Scan, look};
 use super::review::{Review, Sides, Viewed, read, write};
 use super::store;
 
@@ -109,10 +109,11 @@ impl Engine {
     /// Writes an edit, unless the file is no longer what the user started from.
     pub fn save(&self, path: &str, before: &[u8], text: &str) -> Result<()> {
         let file = self.root.join(path);
+        look(&self.root, path)?;
         if read(&file)?.as_deref() != Some(before) {
             bail!("{path} {CHANGED}");
         }
-        write(&file, Some(text.as_bytes())).with_context(|| format!("{path} could not be saved"))
+        write(&file, Some(text.as_bytes()), false).with_context(|| format!("{path} could not be saved"))
     }
 
     fn lock(&self) -> MutexGuard<'_, Review> {

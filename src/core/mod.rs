@@ -5,6 +5,7 @@ pub mod diff;
 pub mod document;
 pub mod engine;
 pub mod git;
+pub mod instance;
 pub mod lsp;
 pub mod processes;
 pub mod pty;

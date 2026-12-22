@@ -5,8 +5,8 @@
 //! renames and ignored files behave exactly as they do in git.
 
 use std::ffi::OsString;
-use std::fs;
-use std::io;
+use std::fs::{self, File, Metadata};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -46,12 +46,15 @@ pub struct Change {
     pub added: usize,
     pub removed: usize,
     pub kind: Kind,
+    /// Whether the file can be started as a program.
+    #[serde(default)]
+    pub program: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Text,
-    /// A symbolic link or a binary file: it changes as a whole.
+    /// A symbolic link, a binary file or one that Git LFS keeps: it changes as a whole.
     Whole,
     Submodule,
 }
@@ -96,6 +99,8 @@ pub struct Repo {
     git_dir: PathBuf,
     common_dir: PathBuf,
     private: PathBuf,
+    /// Whether git runs other programs to read and write files, as Git LFS does.
+    filters: bool,
     /// One scan or snapshot at a time: they share the private index.
     busy: Arc<Mutex<()>>,
 }
@@ -130,6 +135,7 @@ impl Repo {
             git_dir,
             common_dir,
             private: private.to_path_buf(),
+            filters: git(root).args(["config", "--get-regexp", r"^filter\."]).output()?.status.success(),
             busy: Arc::default(),
         };
         // Every edit leaves an object behind. Without a snapshot to keep, a
@@ -167,7 +173,7 @@ impl Repo {
         let tree = chosen.unwrap_or_else(|| last_commit.clone());
         let compare = |tree: &str| {
             let output = self.run(self.private().args(["diff-index", "--cached"]).args(DIFF).arg(tree))?;
-            parse_diff(&output)
+            self.without_text(parse_diff(&output)?)
         };
         let changes = compare(&tree)?;
         let pending = if tree == last_commit { changes.len() } else { compare(&last_commit)?.len() };
@@ -198,14 +204,16 @@ impl Repo {
             bail!("{} {CHANGED}", change.path);
         }
         let snapshot = String::from_utf8(self.run(self.private().arg("write-tree"))?)?.trim().to_string();
-        if change.old.is_some() {
-            let last_commit = self.last_commit()?;
-            let tree = self.base_tree(base, &last_commit).unwrap_or(last_commit);
-            self.write_from(&tree, old_path)?;
-        }
-        if change.old.is_none() || change.from.is_some() {
-            remove_if_there(&self.root.join(&change.path))?;
-        }
+        let last_commit = self.last_commit()?;
+        let tree = self.base_tree(base, &last_commit).unwrap_or(last_commit);
+        let (now, before) =
+            (change.new.as_ref().map(|_| &*change.path), change.old.as_ref().map(|_| &**old_path));
+        self.swap(now, before, &tree).inspect_err(|_| {
+            // Git takes a file away before it knows that it can write the other one.
+            if now.is_some_and(|path| fs::symlink_metadata(self.root.join(path)).is_err()) {
+                let _ = self.write_from(&snapshot, &change.path);
+            }
+        })?;
         Ok(snapshot)
     }
 
@@ -218,13 +226,25 @@ impl Repo {
         if self.staged(old_path) != change.old || !new_path_is_free {
             bail!("{old_path} {CHANGED}");
         }
-        if change.new.is_some() {
-            self.write_from(snapshot, &change.path)?;
+        let (now, before) =
+            (change.old.as_ref().map(|_| &**old_path), change.new.as_ref().map(|_| &*change.path));
+        self.swap(now, before, snapshot)
+    }
+
+    /// Takes the file `now` away and writes `then` from a tree. Both can be the same file.
+    fn swap(&self, now: Option<&str>, then: Option<&str>, tree: &str) -> Result<()> {
+        if let Some(then) = then {
+            // Git would clear away what is there, with all that is in it. On most Macs that can be
+            // `now` itself: `Logo.png` and `logo.png` are one file.
+            if now != Some(then) && look(&self.root, then)?.is_some() {
+                bail!("There is something at {then} already. Move it away first.");
+            }
+            self.write_from(tree, then)?;
         }
-        if change.new.is_none() || change.from.is_some() {
-            remove_if_there(&self.root.join(old_path))?;
+        match now.filter(|_| now != then) {
+            Some(now) => Ok(remove_if_there(&self.root.join(now))?),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// The object id of a file in the private index.
@@ -236,7 +256,9 @@ impl Repo {
 
     fn write_from(&self, tree: &str, path: &str) -> Result<()> {
         let source = format!("--source={tree}");
-        self.run(self.private().args(["restore", &source, "--worktree", "--", path]))?;
+        let mut command = self.private();
+        command.env_remove("GIT_LFS_SKIP_SMUDGE");
+        self.run(command.args(["restore", &source, "--worktree", "--", path]))?;
         Ok(())
     }
 
@@ -257,17 +279,33 @@ impl Repo {
     }
 
     pub fn commit(&self, message: &str) -> Result<()> {
-        self.text(&["add", "-A", "--", "."])?;
-        let mut command = git(&self.root);
-        command.args(["commit", "-q", "-m", message]);
-        // Hooks and signing need what the user's shell has set up.
-        use_shell(&mut command);
-        if !self.prefix.is_empty() {
-            // Other folders of the repository may have staged work of their own.
-            command.args(["--", "."]);
+        let conflicts = self.run(git(&self.root).args(["diff", "--name-only", "--diff-filter=U", "-z"]))?;
+        if let Some(path) = fields(&conflicts).next() {
+            let path = String::from_utf8_lossy(path);
+            bail!("{path} has a merge conflict. Resolve it and add it with git first.");
         }
-        self.run(&mut command)?;
-        Ok(())
+        let index = self.git_dir.join("index");
+        let staged = fs::read(&index).ok();
+        let run = |args: &[&str]| {
+            let mut command = git(&self.root);
+            command.args(args);
+            // Hooks, filters and signing need what the user's shell has set up.
+            use_shell(&mut command);
+            self.run(&mut command)
+        };
+        // Other folders of the repository may have staged work of their own.
+        let only_here: &[&str] = if self.prefix.is_empty() { &[] } else { &["--", "."] };
+        let done = run(&["add", "-A", "--", "."])
+            .and_then(|_| run(&[&["commit", "-q", "-m", message], only_here].concat()));
+        if let (Err(_), Some(staged)) = (&done, staged) {
+            // What the user had staged before is staged again. The lock keeps other programs away.
+            let lock = self.git_dir.join("index.lock");
+            let back = File::create_new(&lock).and_then(|mut file| file.write_all(&staged));
+            if let Err(error) = back.and_then(|()| fs::rename(&lock, &index)) {
+                eprintln!("khana: the index could not be put back: {error}");
+            }
+        }
+        done.map(drop)
     }
 
     /// Local branches, the current one first, then by date. Ahead and behind
@@ -333,7 +371,24 @@ impl Repo {
             },
         };
         let output = self.run(self.private().args(["diff-tree", "-r"]).args(DIFF).args([&from, to]))?;
-        parse_diff(&output)
+        self.without_text(parse_diff(&output)?)
+    }
+
+    /// Git LFS keeps only a note in the repository, which says nothing about the content.
+    fn without_text(&self, mut changes: Vec<Change>) -> Result<Vec<Change>> {
+        if !self.filters || changes.is_empty() {
+            return Ok(changes);
+        }
+        let paths = changes.iter().map(|change| change.path.as_str());
+        let output = self.run(self.private().args(["check-attr", "-z", "filter", "--"]).args(paths))?;
+        // For each file its path, the attribute and the value.
+        let values = output.split(|byte| *byte == 0).skip(2).step_by(3);
+        for (change, _) in
+            changes.iter_mut().zip(values).filter(|it| it.0.kind == Kind::Text && it.1 == b"lfs")
+        {
+            (change.kind, change.added, change.removed) = (Kind::Whole, 0, 0);
+        }
+        Ok(changes)
     }
 
     /// The addresses this repository gets its commits from.
@@ -405,9 +460,10 @@ impl Repo {
             }
             fs::write(&stamp_file, &stamp)?;
         }
-        // A file nobody can read must not hide all the others.
+        // A file nobody can read must not hide all the others: then git ends with 1. With any other
+        // number it has changed nothing, and the old list must not be taken for a new one.
         let output = self.private().args(["add", "-A", "--ignore-errors", "--", "."]).output()?;
-        if !output.status.success() && !self.private.join("index").exists() {
+        if !matches!(output.status.code(), Some(0 | 1)) || !self.private.join("index").exists() {
             bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
         }
         Ok(())
@@ -466,6 +522,9 @@ impl Repo {
             .env("GIT_LITERAL_PATHSPECS", "1")
             .args(["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false"])
             .args(["-c", "core.safecrlf=false", "-c", "advice.addEmbeddedRepo=false"]);
+        if self.filters {
+            use_shell(&mut command);
+        }
         command
     }
 
@@ -511,6 +570,23 @@ fn git(root: &Path) -> Command {
 fn use_shell(command: &mut Command) {
     let set: Vec<OsString> = command.get_envs().map(|(name, _)| name.to_os_string()).collect();
     command.envs(shell::vars().iter().filter(|(name, _)| !set.contains(name)));
+}
+
+/// What is at `path` in a project. A link on the way there is not followed: it leads somewhere else.
+pub(super) fn look(root: &Path, path: &str) -> Result<Option<Metadata>> {
+    let mut place = root.to_path_buf();
+    let mut parts = Path::new(path).components().peekable();
+    while let Some(part) = parts.next() {
+        place.push(part);
+        match fs::symlink_metadata(&place) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Ok(found) if parts.peek().is_none() => return Ok(Some(found)),
+            Ok(found) if found.is_dir() => {}
+            Ok(_) => bail!("{} is not a folder any more", place.display()),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(None)
 }
 
 fn remove_if_there(path: &Path) -> io::Result<()> {
@@ -559,6 +635,7 @@ fn parse_diff(output: &[u8]) -> Result<Vec<Change>> {
                 added: 0,
                 removed: 0,
                 kind,
+                program: [old_mode, new_mode].contains(&"100755"),
             });
         } else if !part.is_empty() {
             let mut counts = part.splitn(3, '\t');
@@ -583,6 +660,7 @@ fn parse_diff(output: &[u8]) -> Result<Vec<Change>> {
 pub mod tests {
     use super::*;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
     use tempfile::TempDir;
 
@@ -841,6 +919,57 @@ pub mod tests {
             .unwrap();
         let error = fixture.repo().commit("Second").unwrap_err().to_string();
         assert!(error.contains("lint failed"), "{error}");
+    }
+
+    #[test]
+    fn a_failed_commit_leaves_what_was_staged() {
+        let fixture = Fixture::with(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+        fixture.write("a.txt", "staged\n");
+        fixture.git(&["add", "a.txt"]);
+        fixture.write("a.txt", "later\n");
+        fixture.write("b.txt", "not staged\n");
+        fixture.write(".git/hooks/pre-commit", "#!/bin/sh\nexit 1\n");
+        let hook = fixture.dir.path().join(".git/hooks/pre-commit");
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let state = || (fixture.git(&["status", "--porcelain"]), fixture.git(&["show", ":a.txt"]));
+        let before = state();
+        assert!(fixture.repo().commit("Second").is_err());
+        assert_eq!(state(), before);
+        assert!(!fixture.dir.path().join(".git/index.lock").exists());
+    }
+
+    #[test]
+    fn a_conflict_is_not_committed() {
+        let fixture = Fixture::with(&[("a.txt", "one\n")]);
+        fixture.git(&["checkout", "-q", "-b", "other"]);
+        fixture.write("a.txt", "other\n");
+        fixture.commit("Other");
+        fixture.git(&["checkout", "-q", "main"]);
+        fixture.write("a.txt", "mine\n");
+        fixture.commit("Mine");
+        let merge =
+            Command::new("git").current_dir(fixture.dir.path()).args(["merge", "-q", "other"]).output();
+        assert!(!merge.unwrap().status.success());
+        let error = fixture.repo().commit("Merge").unwrap_err().to_string();
+        assert!(error.contains("a.txt"), "{error}");
+        assert_eq!(fixture.git(&["show", "HEAD:a.txt"]), "mine");
+    }
+
+    #[test]
+    fn an_old_list_is_not_taken_for_a_new_one() {
+        let fixture = Fixture::with(&[("a.bin", "v1\0")]);
+        fixture.write("a.bin", "v2\0");
+        let repo = fixture.repo();
+        let change = repo.scan(Base::Commit).unwrap().changes.remove(0);
+        // Now git gives up before it has read anything.
+        fixture.git(&["config", "filter.lfs.clean", "no-such-git-lfs clean"]);
+        fixture.git(&["config", "filter.lfs.required", "true"]);
+        fixture.write(".gitattributes", "*.png filter=lfs\n");
+        fixture.write("x.png", "p\0");
+        fixture.write("a.bin", "v3, newer work\0");
+        assert!(repo.scan(Base::Commit).is_err());
+        assert!(repo.take_back(Base::Commit, &change).is_err());
+        assert_eq!(fs::read(fixture.dir.path().join("a.bin")).unwrap(), b"v3, newer work\0");
     }
 
     #[test]

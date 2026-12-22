@@ -42,5 +42,14 @@ fn main() {
     if log::set_logger(&Complaints).is_ok() {
         log::set_max_level(level.unwrap_or(log::LevelFilter::Error));
     }
-    gpui_platform::application().with_assets(icons::Assets).run(|cx| ui::launch(paths, cx));
+    let first = match core::instance::first(&core::store::folder(), &paths) {
+        Ok(None) => return,
+        Ok(first) => first,
+        // Better two of them than none.
+        Err(error) => {
+            eprintln!("khana: {error:#}");
+            None
+        }
+    };
+    gpui_platform::application().with_assets(icons::Assets).run(|cx| ui::launch(paths, first, cx));
 }
