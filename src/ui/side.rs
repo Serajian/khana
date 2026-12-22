@@ -1,20 +1,24 @@
 //! The rail of buttons on the left and the panel next to it.
 
+use std::rc::Rc;
+
 use gpui::accesskit::{Role, Toggled};
 use gpui::{
     AnyElement, ClickEvent, Context, IntoElement, KeyDownEvent, ScrollStrategy, Window, div, prelude::*, px,
     relative, uniform_list,
 };
 
+use super::bottom::Bottom;
 use super::header::with_key;
 use super::kit::{
     button, checkbox, icon, icon_button, line, not_yet, note, primary, segments, select, tap, theme, tip,
 };
 use super::menu::{Item, item};
 use super::project::{Project, Sort};
-use super::{Command, Khana, Side, counted};
+use super::{Act, Command, Khana, Side, counted};
 use crate::core::git::{Base, Change, Status};
 use crate::core::review::Viewed;
+use crate::core::syntax::{Symbol, SymbolKind};
 use crate::icons::Icon;
 use crate::theme::Theme;
 use crate::ui::code::Want;
@@ -79,15 +83,15 @@ fn badge(name: &str, t: &Theme) -> (&'static str, gpui::Rgba) {
 }
 
 impl Khana {
+    /// The buttons that show and hide the panels.
     pub fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let left = self.current().map_or(0, |project| {
             let changes = &project.listing.scan.changes;
             changes.iter().filter(|change| project.viewed(&change.path) != Viewed::Yes).count()
         });
-        let entry = |side: Side, name: &'static str, shape: Icon, command: Command| {
-            let on = self.side == Some(side);
-            let badge = (side == Side::Changes && left > 0).then(|| {
+        let entry = |name: &'static str, shape: Icon, command: Command, on: bool, flip: Act| {
+            let badge = (command == Command::Changes && left > 0).then(|| {
                 div()
                     .absolute()
                     .top(px(3.))
@@ -117,18 +121,36 @@ impl Khana {
                 .when(on, |it| it.bg(t.sel))
                 .when(!on, |it| it.hover(|style| style.bg(t.panel)))
                 .tooltip(tip(with_key(name, self.settings.keys.text(command))))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let side = if this.side == Some(side) { None } else { Some(side) };
-                    this.show_side(side, cx);
-                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| flip(this, window, cx)))
                 .child(icon(shape).text_color(if on { t.strong } else { t.muted }))
                 .child(div().text_size(px(11.)).text_color(if on { t.strong } else { t.muted }).child(name))
                 .children(badge)
         };
+        let side = |side: Side, name, shape, command| {
+            let on = self.side == Some(side);
+            let next = if on { None } else { Some(side) };
+            entry(name, shape, command, on, Rc::new(move |this, _, cx| this.show_side(next, cx)))
+        };
+        let bottom = |bottom: Bottom, name, shape, command| {
+            let on = self.bottom == Some(bottom);
+            let next = if on { None } else { Some(bottom) };
+            entry(
+                name,
+                shape,
+                command,
+                on,
+                Rc::new(move |this, window, cx| this.show_bottom(next, window, cx)),
+            )
+        };
         let top = [
-            entry(Side::Project, "Project", Icon::Project, Command::Project),
-            entry(Side::Changes, "Changes", Icon::Changes, Command::Changes),
-            entry(Side::Bookmarks, "Bookmarks", Icon::Bookmarks, Command::Bookmarks),
+            side(Side::Project, "Project", Icon::Project, Command::Project),
+            side(Side::Changes, "Changes", Icon::Changes, Command::Changes),
+            side(Side::Structure, "Structure", Icon::Structure, Command::Structure),
+            side(Side::Bookmarks, "Bookmarks", Icon::Bookmarks, Command::Bookmarks),
+        ];
+        let low = [
+            bottom(Bottom::Problems, "Problems", Icon::Problems, Command::Problems),
+            bottom(Bottom::Terminal, "Terminal", Icon::Terminal, Command::Terminal),
         ];
         div()
             .id("rail")
@@ -145,6 +167,8 @@ impl Khana {
             .border_r_1()
             .border_color(t.border)
             .children(top)
+            .child(div().flex_1())
+            .children(low)
     }
 
     pub fn side_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -154,11 +178,13 @@ impl Khana {
         let title = match side {
             Side::Project => self.workspace.label(&root),
             Side::Changes => "Changes".into(),
+            Side::Structure => "Structure".into(),
             Side::Bookmarks => "Bookmarks".into(),
         };
         let body = match side {
             Side::Project => self.tree(window, cx)?,
             Side::Changes => self.changes(cx)?,
+            Side::Structure => self.structure(cx)?,
             Side::Bookmarks => self.bookmarks(cx)?,
         };
         Some(
@@ -597,6 +623,44 @@ impl Khana {
             )
     }
 
+    /// What the file in front defines.
+    fn structure(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = theme(cx);
+        let project = self.current()?;
+        let document = project.open_document();
+        let about = match (&project.shown.file, document) {
+            (None, _) => "Open a file to see its outline".into(),
+            (Some(path), Some(document)) if document.outline.is_empty() => {
+                format!("Nothing to outline in {}", file_name(path))
+            }
+            (Some(path), _) => format!("In {}", file_name(path)),
+        };
+        let count = document.map_or(0, |document| document.outline.len());
+        let rows = uniform_list(
+            "outline",
+            count,
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let document = this.current().and_then(|project| project.open_document());
+                let symbols = document.map_or(&[][..], |document| &document.outline);
+                let symbols = range.filter_map(|at| Some((at, symbols.get(at)?)));
+                symbols.map(|(at, symbol)| symbol_row(at, symbol, cx)).collect::<Vec<_>>()
+            }),
+        );
+        Some(
+            div()
+                .id("structure")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .px(px(8.))
+                .pb(px(12.))
+                .child(div().mx(px(8.)).mb(px(8.)).text_size(px(12.)).text_color(t.muted).child(about))
+                .child(rows.flex_1())
+                .into_any_element(),
+        )
+    }
+
     fn bookmarks(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = theme(cx);
         let project = self.current()?;
@@ -638,6 +702,45 @@ impl Khana {
                 .into_any_element(),
         )
     }
+}
+
+fn symbol_row(at: usize, symbol: &Symbol, cx: &Context<Khana>) -> impl IntoElement + use<> {
+    let t = theme(cx);
+    let (letter, color) = match symbol.kind {
+        SymbolKind::Function => ("f", t.function),
+        SymbolKind::Type => ("T", t.kind),
+        SymbolKind::Value => ("v", t.keyword),
+    };
+    let row = symbol.line;
+    let go = move |this: &mut Khana, _: &ClickEvent, _: &mut Window, cx: &mut Context<Khana>| {
+        this.follow = false;
+        this.code.update(cx, |code, cx| code.go(Want::Line(row), cx));
+        cx.notify();
+    };
+    tap(("symbol", at), symbol.name.clone(), t)
+        .gap(px(10.))
+        .w_full()
+        .h(px(30.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .hover(|style| style.bg(t.sel))
+        .on_click(cx.listener(go))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(18.))
+                .rounded(px(4.))
+                .bg(t.sel)
+                .text_color(color)
+                .font_family(super::kit::CODE_FONT)
+                .text_size(px(11.))
+                .child(letter),
+        )
+        .child(line(symbol.name.clone()).flex_1())
+        .child(div().text_size(px(11.)).text_color(t.muted).child((row + 1).to_string()))
 }
 
 /// The frame around a text field.

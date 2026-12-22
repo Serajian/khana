@@ -2,15 +2,18 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use tempfile::TempDir;
 
+use super::bottom::Bottom;
 use super::code::{View, Want};
+use super::servers::State;
 use super::{Khana, Popup, Side, prepare};
 use crate::core::git::tests::Fixture;
 use crate::core::git::{Base, Status};
+use crate::core::pty::tests::screen as screen_text;
 use crate::core::review::Viewed;
 use crate::core::watch::Event;
 use crate::core::workspace::Slot;
@@ -31,7 +34,12 @@ impl Screen {
     fn open(data: &TempDir, cx: &mut TestAppContext) -> Screen {
         cx.update(prepare);
         let data = data.path().to_path_buf();
-        let window = cx.add_window(|window, cx| Khana::new(data, false, window, cx));
+        cx.executor().allow_parking();
+        let window = cx.add_window(|window, cx| {
+            let mut khana = Khana::new(data, false, window, cx);
+            khana.shell = "/bin/sh".into();
+            khana
+        });
         let khana = window.root(cx).unwrap();
         let cx = VisualTestContext::from_window(window.into(), cx);
         cx.simulate_resize(size(px(1440.), px(900.)));
@@ -71,6 +79,16 @@ impl Screen {
         let khana = self.khana.clone();
         self.cx.update(|window, cx| khana.update(cx, |khana, cx| khana.run(command, window, cx)));
         self.settle();
+    }
+
+    /// Waits for a program outside of the window.
+    fn wait(&mut self, what: &str, done: impl Fn(&Khana, &gpui::App) -> bool) {
+        let start = Instant::now();
+        while !self.khana.read_with(&self.cx, &done) {
+            assert!(start.elapsed() < Duration::from_secs(10), "waited too long for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+            self.settle();
+        }
     }
 
     fn keys(&mut self, keys: &str) {
@@ -415,7 +433,8 @@ fn a_folder_that_is_gone_says_so_and_can_be_closed(cx: &mut TestAppContext) {
     drop(project);
     let mut screen = Screen::open(&data, cx);
     assert!(screen.get(|khana| khana.current().unwrap().error.is_some()));
-    screen.act(|khana, cx| khana.close_project(&gone, cx));
+    let khana = screen.khana.clone();
+    screen.cx.update(|window, cx| khana.update(cx, |khana, cx| khana.close_project(&gone, window, cx)));
     assert!(screen.get(|khana| khana.current().is_none()));
 }
 
@@ -433,4 +452,141 @@ fn a_folder_without_git_can_be_read(cx: &mut TestAppContext) {
     screen.run(Command::Next);
     assert_eq!(screen.file().as_deref(), Some("a.go"));
     assert!(screen.get(|khana| khana.notice.is_none()));
+}
+
+#[gpui::test]
+fn the_outline_follows_the_file_in_front(cx: &mut TestAppContext) {
+    let project = Fixture::with(&[("a.go", "package a\n\ntype One struct{}\n\nfunc Two() {}\n")]);
+    let data = TempDir::new().unwrap();
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.run(Command::Structure);
+    assert_eq!(screen.get(|khana| khana.side), Some(Side::Structure));
+    screen.act(|khana, cx| khana.pick("a.go", None, cx));
+    let outline = screen.get(|khana| {
+        let document = khana.current().unwrap().open_document().unwrap().clone();
+        document.outline.iter().map(|it| (it.name.clone(), it.line)).collect::<Vec<_>>()
+    });
+    assert_eq!(outline, [("One".to_string(), 2), ("Two".to_string(), 4)]);
+    screen.run(Command::Structure);
+    assert_eq!(screen.get(|khana| khana.side), None);
+}
+
+/// Answers like a language server, as little as possible: line 6 has a problem and everything is
+/// defined in line 41.
+const FAKE_SERVER: &str = r#"#!/bin/sh
+say() { printf 'Content-Length: %s\r\n\r\n%s' "${#1}" "$1"; }
+while read -r _ length; do
+  length=$(printf %s "$length" | tr -d '\r')
+  read -r _
+  body=$(dd bs=1 count="$length" 2>/dev/null)
+  uri=$(printf %s "$body" | sed 's/.*"uri":"\([^"]*\)".*/\1/')
+  case "$body" in
+    *'"initialize"'*) say '{"jsonrpc":"2.0","id":0,"result":{}}' ;;
+    *didOpen*) say '{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"'"$uri"'","diagnostics":[{"range":{"start":{"line":5,"character":0},"end":{"line":5,"character":4}},"severity":2,"message":"odd line"}]}}' ;;
+    *textDocument/definition*) say '{"jsonrpc":"2.0","id":1,"result":[{"uri":"'"$uri"'","range":{"start":{"line":40,"character":0},"end":{"line":40,"character":4}}}]}' ;;
+    *'"exit"'*) exit ;;
+  esac
+done
+"#;
+
+#[gpui::test]
+fn the_language_server_reports_problems_and_finds_definitions(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let project = two_changes();
+    let data = TempDir::new().unwrap();
+    let program = data.path().join("servers/bin/gopls");
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    fs::write(&program, FAKE_SERVER).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.act(|khana, cx| khana.choose_server(cx));
+    // Both changed files are checked, not only the one in front.
+    screen.wait("problems", |khana, _| khana.helper.as_ref().is_some_and(|it| it.problems.len() == 2));
+    assert_eq!(screen.get(|khana| khana.helper.as_ref().unwrap().state), State::Running);
+    let shown = screen.khana.read_with(&screen.cx, |khana, cx| khana.code.read(cx).problems().len());
+    assert_eq!(shown, 1);
+    screen.run(Command::Problems);
+    assert_eq!(screen.get(|khana| khana.bottom), Some(Bottom::Problems));
+
+    let khana = screen.khana.clone();
+    screen.cx.update(|window, cx| khana.update(cx, |khana, cx| khana.define(5, 2, window, cx)));
+    screen.wait("the definition", |khana, cx| khana.code.read(cx).line == Some(40));
+
+    screen.act(|khana, cx| khana.stop_server(cx));
+    assert_eq!(screen.get(|khana| khana.helper.as_ref().unwrap().state), State::Stopped);
+    let other = Fixture::with(&[("notes.txt", "nothing to check\n")]);
+    screen.add(&other);
+    screen.act(|khana, cx| khana.choose_server(cx));
+    assert!(screen.get(|khana| khana.helper.is_none()));
+}
+
+#[gpui::test]
+fn without_a_server_a_definition_is_searched_by_its_name(cx: &mut TestAppContext) {
+    let project = Fixture::with(&[("a.py", "def load():\n    pass\n\nload()\n")]);
+    let data = TempDir::new().unwrap();
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.act(|khana, cx| khana.pick("a.py", None, cx));
+    let khana = screen.khana.clone();
+    screen.cx.update(|window, cx| khana.update(cx, |khana, cx| khana.define(3, 1, window, cx)));
+    screen.settle();
+    assert_eq!(screen.results(), ["load"]);
+}
+
+fn terminal_shows(khana: &Khana, root: &Path, text: &str, cx: &gpui::App) -> bool {
+    let terminal = khana.projects[root].terminal.as_ref();
+    terminal.is_some_and(|it| screen_text(&it.read(cx).session.term.lock()).contains(text))
+}
+
+#[gpui::test]
+fn every_project_has_its_own_terminal(cx: &mut TestAppContext) {
+    let (one, two) = (two_changes(), two_changes());
+    let data = TempDir::new().unwrap();
+    let mut screen = Screen::with(&[&one, &two], &data, cx);
+    let (first, second) = (root(&one), root(&two));
+    screen.act(|khana, cx| khana.go_project(&first, cx));
+    screen.run(Command::Terminal);
+    screen.cx.simulate_input("echo sum=$((40+2)); pwd");
+    screen.keys("enter");
+    screen.wait("the answer", |khana, cx| terminal_shows(khana, &first, "sum=42", cx));
+    assert_eq!(screen.file().as_deref(), Some("a.go"), "keys go to the shell only");
+
+    // The other project gets a new one, and this one goes on.
+    screen.act(|khana, cx| khana.go_project(&second, cx));
+    assert!(screen.get(|khana| khana.projects[&second].terminal.is_some()));
+    assert!(!screen.khana.read_with(&screen.cx, |khana, cx| terminal_shows(khana, &second, "sum=42", cx)));
+    screen.act(|khana, cx| khana.go_project(&first, cx));
+    assert!(screen.khana.read_with(&screen.cx, |khana, cx| terminal_shows(khana, &first, "sum=42", cx)));
+
+    screen.run(Command::Terminal);
+    screen.cx.simulate_input("exit");
+    screen.keys("enter");
+    screen.wait("the end", |khana, _| khana.projects[&first].terminal.is_none());
+    assert_eq!(screen.get(|khana| khana.bottom), None);
+}
+
+#[gpui::test]
+fn a_running_program_is_not_ended_without_a_question(cx: &mut TestAppContext) {
+    let project = two_changes();
+    let data = TempDir::new().unwrap();
+    let mut screen = Screen::with(&[&project], &data, cx);
+    let root = root(&project);
+    screen.run(Command::Terminal);
+    screen.cx.simulate_input("sleep 30");
+    screen.keys("enter");
+    screen.wait("sleep", |khana, cx| {
+        khana.projects[&root].terminal.as_ref().is_some_and(|it| it.read(cx).session.busy())
+    });
+    let khana = screen.khana.clone();
+    let close = |window: &mut gpui::Window, cx: &mut gpui::App| {
+        khana.update(cx, |khana, cx| khana.close_project(&root, window, cx));
+    };
+    screen.cx.update(close);
+    assert!(screen.cx.has_pending_prompt());
+    screen.cx.simulate_prompt_answer("Cancel");
+    screen.settle();
+    assert!(screen.get(|khana| khana.projects.contains_key(&root)));
+    screen.cx.update(close);
+    screen.cx.simulate_prompt_answer("Stop it");
+    screen.settle();
+    assert!(screen.get(|khana| khana.projects.is_empty()));
 }

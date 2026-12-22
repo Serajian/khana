@@ -2,24 +2,27 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::accesskit::Role;
 use gpui::{
-    App, BorderStyle, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla, IndentAdjustment,
-    InspectorElementId, KeyDownEvent, LayoutId, LineFragment, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollEvent, ShapedLine, Style, TextAlign,
-    TextRun, Window, div, fill, font, outline, point, prelude::*, px, relative, size,
+    AnyTooltip, App, BorderStyle, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId,
+    Entity, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
+    IndentAdjustment, InspectorElementId, KeyDownEvent, LayoutId, LineFragment, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ScrollEvent, ShapedLine,
+    SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window, div, fill, font, outline, point,
+    prelude::*, px, relative, size,
 };
 use serde::{Deserialize, Serialize};
 
 use super::editor::{Copy, SelectAll};
-use super::kit::{CODE_LINE, CODE_SIZE, UI_FONT, code_font, theme};
+use super::kit::{CODE_LINE, CODE_SIZE, UI_FONT, code_font, theme, tip};
 use crate::core::buffer::{Buffer, Shown};
 use crate::core::diff::{self, Item, Mark, Pair, Row};
 use crate::core::document::Document;
 use crate::core::git::Status;
+use crate::core::lsp::{Problem, Severity, byte};
 use crate::core::syntax::Role as Ink;
 use crate::theme::Theme;
 
@@ -121,6 +124,11 @@ pub struct CodeView {
     pub line: Option<usize>,
     /// Bookmarked lines of this file.
     pub marks: Vec<usize>,
+    problems: Vec<Problem>,
+    /// Where the problems are on screen, and what they say.
+    wrong: Vec<(Bounds<Pixels>, SharedString)>,
+    /// The one of them under the mouse.
+    over: Option<usize>,
     focus: FocusHandle,
     want: Option<Want>,
     scroll: Point<Pixels>,
@@ -156,6 +164,9 @@ impl CodeView {
             hunk: 0,
             line: None,
             marks: Vec::new(),
+            problems: Vec::new(),
+            wrong: Vec::new(),
+            over: None,
             focus: cx.focus_handle().tab_index(0).tab_stop(true),
             want: None,
             scroll: Point::default(),
@@ -213,6 +224,18 @@ impl CodeView {
         self.selection = None;
         self.wrapped_for = None;
         cx.notify();
+    }
+
+    pub fn set_problems(&mut self, problems: Vec<Problem>, cx: &mut Context<Self>) {
+        if self.problems != problems {
+            self.problems = problems;
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn problems(&self) -> &[Problem] {
+        &self.problems
     }
 
     pub fn go(&mut self, want: Want, cx: &mut Context<Self>) {
@@ -367,6 +390,7 @@ impl CodeView {
             over: Vec::new(),
         };
         self.drawn.clear();
+        self.wrong.clear();
         let Some(document) = self.document.clone() else { return frame };
         let start = self.scroll.y - px(EDGE);
         let first = self.tops.partition_point(|top| px(*top) <= start).saturating_sub(1);
@@ -454,6 +478,29 @@ impl CodeView {
                     looks.push((end, color.into(), piece.word.then(|| back.into())));
                 }
                 looks.push((shown.text.len(), t.muted.into(), None));
+                let on_disk = row.new.filter(|_| !old_side && row.mark != Mark::Removed);
+                let wrong: Vec<(Range<usize>, Hsla, &Problem)> = self
+                    .problems
+                    .iter()
+                    .filter(|problem| Some(problem.line) == on_disk)
+                    .map(|problem| {
+                        let place = |utf16| byte(text, utf16).min(cut);
+                        let mut range = place(problem.start)..problem.end.map_or(cut, place);
+                        if range.is_empty() {
+                            // Some problems are only a point.
+                            range = Buffer::new(text).word_at(range.start);
+                        }
+                        let color = match problem.severity {
+                            Severity::Error => t.removed,
+                            Severity::Warning => t.modified,
+                            Severity::Info => t.muted,
+                        };
+                        (shown.to_shown(range.start)..shown.to_shown(range.end), color.into(), problem)
+                    })
+                    .collect();
+                let edges = wrong.iter().flat_map(|it| [it.0.start, it.0.end]);
+                let mut cuts: Vec<usize> = looks.iter().map(|look| look.0).chain(edges).collect();
+                cuts.sort_unstable();
 
                 let mut parts = if self.wrap { breaks(&shown, wrap_width, window) } else { Vec::new() };
                 parts.push(shown.text.len());
@@ -461,25 +508,43 @@ impl CodeView {
                 for (index, to) in parts.into_iter().enumerate() {
                     let mut at = from;
                     let mut runs = Vec::new();
-                    for (end, color, back) in &looks {
-                        let end = (*end).min(to);
-                        if end > at {
-                            runs.push(TextRun {
-                                len: end - at,
-                                font: code_font(),
-                                color: *color,
-                                background_color: *back,
-                                underline: None,
-                                strikethrough: None,
-                            });
-                            at = end;
-                        }
+                    let mut look = looks.iter().peekable();
+                    for cut in &cuts {
+                        let end = (*cut).min(to);
+                        while look.next_if(|look| look.0 <= at).is_some() {}
+                        let Some((_, color, back)) = look.peek().filter(|_| end > at) else { continue };
+                        let line = wrong.iter().find(|it| it.0.contains(&at)).map(|it| UnderlineStyle {
+                            thickness: px(1.5),
+                            color: Some(it.1),
+                            wavy: true,
+                        });
+                        runs.push(TextRun {
+                            len: end - at,
+                            font: code_font(),
+                            color: *color,
+                            background_color: *back,
+                            underline: line,
+                            strikethrough: None,
+                        });
+                        at = end;
                     }
                     let text = shown.text[from..to].to_string().into();
                     let line = window.text_system().shape_line(text, px(CODE_SIZE), &runs, None);
                     self.widest = self.widest.max(line.width());
                     let x = frame.texts[pane].left() - self.scroll.x;
                     let origin = point(x, top + px(CODE_LINE * index as f32));
+                    for (range, _, problem) in &wrong {
+                        let range = range.start.max(from)..range.end.min(to);
+                        if range.is_empty() {
+                            continue;
+                        }
+                        let x = |at: usize| origin.x + line.x_for_index(at - from);
+                        let area = Bounds::from_corners(
+                            point(x(range.start), origin.y),
+                            point(x(range.end), origin.y + px(CODE_LINE)),
+                        );
+                        self.wrong.push((area.intersect(&frame.texts[pane]), problem.message.clone().into()));
+                    }
                     self.drawn.push(Drawn {
                         pane,
                         visual,
@@ -841,7 +906,17 @@ impl Element for Rows {
         cx: &mut App,
     ) -> Frame {
         let t = theme(cx);
-        self.0.update(cx, |view, _| view.prepare(bounds, t, window))
+        let frame = self.0.update(cx, |view, _| view.prepare(bounds, t, window));
+        let view = self.0.read(cx);
+        if let Some((_, text)) = view.over.and_then(|over| view.wrong.get(over)).cloned() {
+            let (view, mouse_position) = (tip(text)(window, cx), window.mouse_position());
+            window.set_tooltip(AnyTooltip {
+                view,
+                mouse_position,
+                check_visible_and_update: Rc::new(|_, _, _| true),
+            });
+        }
+        frame
     }
 
     fn paint(
@@ -917,6 +992,14 @@ impl Element for Rows {
                         view.pull(event.position, &texts);
                         cx.notify();
                     });
+                } else if phase.bubble() {
+                    let over = view.read(cx).wrong.iter().position(|it| it.0.contains(&event.position));
+                    if over != view.read(cx).over {
+                        view.update(cx, |view, cx| {
+                            view.over = over;
+                            cx.notify();
+                        });
+                    }
                 }
             }
         });
@@ -1090,5 +1173,26 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(screen(&view, 0, &cx)[0], before);
+    }
+
+    #[gpui::test]
+    fn a_problem_is_underlined_and_explained(cx: &mut TestAppContext) {
+        let (view, mut cx) = open(modified("a\nfunc 😀 old()\n", "a\nfunc 😀 new()\n"), cx);
+        let problem = Problem {
+            severity: Severity::Error,
+            line: 1,
+            start: 8,
+            end: Some(11),
+            message: "new is not defined".into(),
+        };
+        view.update(&mut cx, |view, cx| view.set_problems(vec![problem], cx));
+        cx.run_until_parked();
+        let wrong = view.read_with(&cx, |view, _| view.wrong[0].0);
+        assert_eq!(view.read_with(&cx, |view, _| view.wrong.len()), 1, "the old line has no problem");
+        let name = place(&view, "new()", &cx);
+        assert!((wrong.left() - name.x).abs() < px(1.) && wrong.contains(&name));
+        cx.simulate_mouse_move(name + point(px(4.), px(0.)), None, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(view.read_with(&cx, |view, _| view.over), Some(0));
     }
 }

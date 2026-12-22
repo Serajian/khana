@@ -9,9 +9,11 @@ use gpui::{
     UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
+use super::bottom::Bottom;
 use super::code::{View, Want};
 use super::editor::{Editor, EditorEvent};
 use super::kit::{CODE_FONT, line, note, shadow, tap, theme};
+use super::servers;
 use super::side::{file_name, folder_name, status_color, status_letter};
 use super::{Act, Command, Khana, Popup, Side};
 use crate::core::git::{Base, Status};
@@ -165,6 +167,13 @@ impl Khana {
             input.placeholder = hint.into();
             cx.notify();
         });
+        self.palette_search(cx);
+    }
+
+    /// Writes something into the field, as if the user had done it.
+    pub fn palette_ask(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(Popup::Palette(palette)) = &self.popup else { return };
+        palette.input.clone().update(cx, |input, cx| input.set(text, cx));
         self.palette_search(cx);
     }
 
@@ -341,6 +350,7 @@ impl Khana {
                 entry("Reject this change", |this, _, cx| this.resolve(false, cx)),
                 run("Mark file as viewed", Command::Viewed).on(viewed),
                 run("Bookmark this change", Command::Bookmark),
+                run("Go to definition", Command::Definition),
             ]);
         }
         for (label, view) in [("Unified", View::Unified), ("Side by side", View::Split), ("Code", View::Code)]
@@ -371,6 +381,7 @@ impl Khana {
         let panels = [
             ("Project", Side::Project, Command::Project),
             ("Changes", Side::Changes, Command::Changes),
+            ("Structure", Side::Structure, Command::Structure),
             ("Bookmarks", Side::Bookmarks, Command::Bookmarks),
         ];
         for (label, side, command) in panels {
@@ -383,6 +394,25 @@ impl Khana {
                 key: keys.text(command).into(),
                 ..entry(format!("{verb} panel: {label}"), flip)
             });
+        }
+        for (label, bottom, command) in [
+            ("Problems", Bottom::Problems, Command::Problems),
+            ("Terminal", Bottom::Terminal, Command::Terminal),
+        ] {
+            let on = self.bottom == Some(bottom);
+            let verb = if on { "Hide" } else { "Show" };
+            let next = if on { None } else { Some(bottom) };
+            let flip = move |this: &mut Khana, window: &mut Window, cx: &mut Context<Khana>| {
+                this.show_bottom(next, window, cx);
+            };
+            all.push(Entry {
+                key: keys.text(command).into(),
+                ..entry(format!("{verb} panel: {label}"), flip)
+            });
+        }
+        if let Some(helper) = self.helper.as_ref().filter(|helper| helper.state == servers::State::Missing) {
+            let label = format!("Install language server: {}", helper.server.name);
+            all.push(entry(label, |this, _, cx| this.install_server(cx)));
         }
         for id in ThemeId::ALL {
             let pick = move |this: &mut Khana, _: &mut Window, cx: &mut Context<Khana>| {
@@ -431,7 +461,9 @@ impl Khana {
                 this.move_out(&root, cx)
             }));
         }
-        all.push(entry(format!("Close project: {label}"), move |this, _, cx| this.close_project(&open, cx)));
+        all.push(entry(format!("Close project: {label}"), move |this, window, cx| {
+            this.close_project(&open, window, cx)
+        }));
     }
 
     pub fn palette_view(

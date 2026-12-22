@@ -3,6 +3,7 @@
 use gpui::accesskit::Role;
 use gpui::{AnyElement, Context, IntoElement, Window, div, prelude::*, px};
 
+use super::bottom::TALL;
 use super::kit::{button, note, primary, shadow, tap, theme};
 use super::{Khana, Popup, Side, ago, counted};
 
@@ -66,7 +67,7 @@ impl Khana {
         div()
             .absolute()
             .right(px(16.))
-            .bottom(px(44.))
+            .bottom(px(if self.bottom.is_some() { TALL + 44. } else { 44. }))
             .flex()
             .flex_col()
             .gap(px(8.))

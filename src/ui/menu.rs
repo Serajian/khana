@@ -71,7 +71,7 @@ impl Khana {
             }
         }
         let root = root.to_path_buf();
-        items.push(item("Close project", move |this, _, cx| this.close_project(&root, cx)));
+        items.push(item("Close project", move |this, window, cx| this.close_project(&root, window, cx)));
         items
     }
 

@@ -1,5 +1,6 @@
 //! The window and everything in it.
 
+mod bottom;
 mod code;
 mod editor;
 mod header;
@@ -9,14 +10,17 @@ mod menu;
 mod notices;
 mod palette;
 mod project;
+mod servers;
 mod settings;
 #[cfg(all(test, target_os = "macos"))]
 mod shots;
 mod side;
+mod terminal;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,10 +35,12 @@ use gpui::{
 };
 use serde::{Deserialize, Serialize};
 
+use self::bottom::Bottom;
 use self::code::{CodeEvent, CodeView, View};
 use self::editor::Editor;
 use self::kit::{Look, UI_FONT, theme};
 use self::project::{Project, Shown, Sort};
+use self::servers::Helper;
 use crate::core::document::Document;
 use crate::core::processes::{Monitor, Sample};
 use crate::core::store;
@@ -61,6 +67,7 @@ pub struct Run(pub Command);
 pub enum Side {
     Project,
     Changes,
+    Structure,
     Bookmarks,
 }
 
@@ -100,7 +107,10 @@ struct Session {
     workspace: Workspace,
     projects: HashMap<PathBuf, Shown>,
     side: Option<Side>,
+    bottom: Option<Bottom>,
     view: View,
+    /// Language servers the user does not want to be asked about again.
+    dismissed: HashSet<String>,
     /// Left, top, width and height.
     window: Option<[f32; 4]>,
 }
@@ -111,7 +121,9 @@ impl Default for Session {
             workspace: Workspace::default(),
             projects: HashMap::new(),
             side: Some(Side::Project),
+            bottom: None,
             view: View::Unified,
+            dismissed: HashSet::new(),
             window: None,
         }
     }
@@ -154,7 +166,13 @@ pub struct Khana {
     workspace: Workspace,
     projects: HashMap<PathBuf, Project>,
     side: Option<Side>,
+    bottom: Option<Bottom>,
     view: View,
+    /// The program that terminals start.
+    shell: OsString,
+    /// The language server of the open project.
+    helper: Option<Helper>,
+    dismissed: HashSet<String>,
     popup: Option<Popup>,
     settings_open: bool,
     follow: bool,
@@ -220,7 +238,11 @@ impl Khana {
             workspace: session.workspace,
             projects: HashMap::new(),
             side: session.side,
+            bottom: session.bottom,
             view: session.view,
+            shell: std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()),
+            helper: None,
+            dismissed: session.dismissed,
             popup: None,
             settings_open: false,
             follow: false,
@@ -250,6 +272,7 @@ impl Khana {
             let shown = shown.remove(&root).unwrap_or_default();
             khana.start_project(root, shown, window, cx);
         }
+        khana.wake_terminal(cx);
         if live {
             khana.look_around(cx);
         }
@@ -280,11 +303,21 @@ impl Khana {
         .detach();
     }
 
-    fn on_code(&mut self, _: &Entity<CodeView>, event: &CodeEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_code(
+        &mut self,
+        _: &Entity<CodeView>,
+        event: &CodeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             CodeEvent::Picked => cx.notify(),
-            CodeEvent::Definition { .. } => {}
+            CodeEvent::Definition { line, column } => self.define(*line, *column, window, cx),
         }
+    }
+
+    fn roots(&self) -> Vec<PathBuf> {
+        self.projects.keys().cloned().collect()
     }
 
     /// Shows a problem in the corner until the user closes it.
@@ -311,7 +344,9 @@ impl Khana {
                 .map(|(root, project)| (root.clone(), project.shown.clone()))
                 .collect(),
             side: self.side,
+            bottom: self.bottom,
             view: self.view,
+            dismissed: self.dismissed.clone(),
             window: self.window,
         };
         if let Err(error) = store::save(&self.data.join("session.json"), &session) {
@@ -415,11 +450,17 @@ impl Khana {
                 self.recording = None;
                 cx.notify();
             }
-            Command::Git
-            | Command::Structure
-            | Command::Problems
-            | Command::Terminal
-            | Command::Definition => {}
+            Command::Structure => self.show_side(flip(Side::Structure, self.side), cx),
+            Command::Problems => {
+                let next = if self.bottom == Some(Bottom::Problems) { None } else { Some(Bottom::Problems) };
+                self.show_bottom(next, window, cx);
+            }
+            Command::Terminal => self.flip_terminal(window, cx),
+            Command::Definition => match self.code.read(cx).caret() {
+                Some((line, column)) => self.define(line, column, window, cx),
+                None => self.fail("Click a name in the code first, then go to its definition.", cx),
+            },
+            Command::Git => {}
         }
     }
 
@@ -524,6 +565,7 @@ impl Khana {
             .children(project.map(|_| {
                 item().child(kit::dot(7., if self.follow { t.accent } else { t.added })).child(live)
             }))
+            .children(self.server_status(cx))
             .when(window.has_pending_keystrokes(), |it| {
                 it.child(item().child(format!("{first} pressed, waiting for the next key")))
             })
@@ -591,6 +633,9 @@ impl Render for Khana {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, run: &Run, window, cx| this.run(run.0, window, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.open_folder(window, cx)))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| {
+                this.ask_first(&this.roots(), window, cx, |_, _, cx| cx.quit());
+            }))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
@@ -614,15 +659,21 @@ impl Render for Khana {
             .children(self.group_row(cx))
             .child(
                 div().flex_1().min_h_0().flex().child(self.rail(cx)).child(
-                    div().flex_1().min_w_0().flex().flex_col().child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .children(self.side_panel(window, cx))
-                            .child(self.main_area(window, cx))
-                            .children(self.settings_panel(window, cx)),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .flex()
+                                .children(self.side_panel(window, cx))
+                                .child(self.main_area(window, cx))
+                                .children(self.settings_panel(window, cx)),
+                        )
+                        .children(self.bottom_panel(cx)),
                 ),
             )
             .child(self.status_bar(window, cx))
@@ -766,14 +817,23 @@ pub fn launch(paths: Vec<PathBuf>, cx: &mut App) {
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
-        window.on_window_should_close(cx, |_, _| true);
-        cx.new(|cx| {
+        let khana = cx.new(|cx| {
             let mut khana = Khana::new(data, true, window, cx);
             for path in &paths {
                 khana.add_project(path, window, cx);
             }
             khana
-        })
+        });
+        window.on_window_should_close(cx, {
+            let khana = khana.clone();
+            move |window, cx| {
+                khana.update(cx, |khana, cx| {
+                    khana.ask_first(&khana.roots(), window, cx, |_, window, _| window.remove_window());
+                });
+                false
+            }
+        });
+        khana
     })
     .detach_and_log_err(cx);
     cx.activate(true);

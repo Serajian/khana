@@ -21,11 +21,10 @@ impl Khana {
         if self.workspace.open.is_none() {
             return area.child(self.welcome(cx));
         }
-        area.child(self.file_tabs(cx)).children(self.toolbar(window, cx)).child(if file {
-            self.file(cx).into_any_element()
-        } else {
-            self.no_file(cx).into_any_element()
-        })
+        area.child(self.file_tabs(cx))
+            .children(self.toolbar(window, cx))
+            .child(if file { self.file(cx).into_any_element() } else { self.no_file(cx).into_any_element() })
+            .children(self.server_offer(cx))
     }
 
     fn file_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {

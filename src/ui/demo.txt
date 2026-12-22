@@ -43,7 +43,7 @@
  		return ErrExpired
  	}
 +	s.LastSeen = time.Now()
-+	log.Printf("session %s validated for user %d from %s, %s left before expiry, last seen %s", s.ID, s.UserID, s.ClientIP, s.Remaining(), s.LastSeen.Format(time.RFC3339))
++	log.Printf("session %s validated for user %s from %s, %s left before expiry, last seen %s", s.ID, s.UserID, s.ClientIP, s.Remaining(), s.LastSeen.Format(time.RFC3339))
  	return nil
  }
 
@@ -92,10 +92,19 @@
 == api-server/internal/auth/token.go
  package auth
 
+ import (
+ 	"strconv"
+ 	"time"
+ )
+
  // Token is a signed session token.
  type Token struct {
  	Value  string
  	Expiry int64
+ }
+
+ func newID() string {
+ 	return strconv.FormatInt(time.Now().UnixNano(), 36)
  }
 == api-server/internal/db/store.go
  package db
@@ -145,16 +154,21 @@
 == api-server/cmd/main.go
  package main
 
- import "example.com/api/internal"
+ import (
+ 	"log"
+ 	"net/http"
+
+ 	"example.com/api/internal"
+ )
 
  func main() {
  	cfg := internal.Load("dev")
- 	serve(cfg.Addr)
+ 	log.Fatal(http.ListenAndServe(cfg.Addr, nil))
  }
 == api-server/go.mod
  module example.com/api
 
- go 1.23
+ go 1.24
 == api-server/README.md
  # api-server
 

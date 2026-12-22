@@ -5,7 +5,7 @@ use std::ops::Range;
 use super::diff::{self, Hunk, Row};
 use super::git::{Change, Kind};
 use super::review::Sides;
-use super::syntax::{self, Lang, Role, Span};
+use super::syntax::{self, Lang, Role, Span, Symbol};
 
 /// Above this many bytes a file is not shown.
 const TOO_LARGE: usize = 20_000_000;
@@ -40,6 +40,8 @@ pub struct Document {
     pub new: Side,
     pub hunks: Vec<Hunk>,
     pub rows: Vec<Row>,
+    /// What the file on disk defines.
+    pub outline: Vec<Symbol>,
 }
 
 /// A piece of a line with one look.
@@ -122,6 +124,9 @@ impl Document {
         }
         let disk = document.sides.disk.as_deref().unwrap_or_default();
         document.new = Side::new(path, disk);
+        if let Some(lang) = Lang::of(path).filter(|_| disk.len() <= NO_COLOURS) {
+            document.outline = syntax::symbols(lang, &document.new.text);
+        }
         if let Some(change) = &document.change {
             let base = document.sides.base.as_deref().unwrap_or_default();
             document.old = Side::new(change.from.as_deref().unwrap_or(path), base);

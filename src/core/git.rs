@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use super::shell;
+
 /// What the working tree is compared with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -257,6 +259,8 @@ impl Repo {
         self.text(&["add", "-A", "--", "."])?;
         let mut command = git(&self.root);
         command.args(["commit", "-q", "-m", message]);
+        // Hooks and signing need what the user's shell has set up.
+        command.envs(shell::vars().iter().filter(|(name, _)| !OTHER_REPO.iter().any(|it| name == it)));
         if !self.prefix.is_empty() {
             // Other folders of the repository may have staged work of their own.
             command.args(["--", "."]);
@@ -431,6 +435,9 @@ pub const CHANGED: &str = "changed in the meantime. Look at it again first.";
 
 const DIFF: [&str; 7] = ["-M", "--raw", "--numstat", "-z", "--no-abbrev", "--no-ext-diff", "--relative"];
 
+/// Variables that would lead git to another repository.
+const OTHER_REPO: [&str; 3] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
+
 fn git(root: &Path) -> Command {
     let mut command = Command::new("git");
     command
@@ -438,10 +445,10 @@ fn git(root: &Path) -> Command {
         .arg(root)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
         .stdin(Stdio::null());
+    for name in OTHER_REPO {
+        command.env_remove(name);
+    }
     command
 }
 

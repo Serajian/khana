@@ -4,19 +4,24 @@
 //! KHANA_SHOTS=docs/images cargo test shots -- --ignored
 //! ```
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as Program;
+use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{Context, HeadlessAppContext, Window, WindowHandle, px, size};
 use tempfile::TempDir;
 
+use super::bottom::Bottom;
 use super::code::{View, Want};
 use super::palette::Mode;
+use super::servers::State;
 use super::{Khana, Note, Popup, Side, prepare};
+use crate::core::pty::tests::screen;
 use crate::icons::Assets;
 use crate::keymap::Keymap;
 use crate::theme::ThemeId;
@@ -99,6 +104,21 @@ impl Studio {
         self.cx.run_until_parked();
     }
 
+    /// Waits for a program outside of the window.
+    fn wait(&mut self, what: &str, done: impl Fn(&Khana, &gpui::App) -> bool) {
+        let start = Instant::now();
+        loop {
+            let seen = Rc::new(Cell::new(false));
+            let (tell, done) = (seen.clone(), &done);
+            self.act(|khana, _, cx| tell.set(done(khana, cx)));
+            if seen.get() {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "waited too long for {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn shot(&mut self, name: &str) {
         self.act(|_, window, _| window.refresh());
         let image = self.cx.capture_screenshot(self.window.into()).unwrap();
@@ -118,11 +138,16 @@ fn shots() {
     let mut cx = HeadlessAppContext::with_platform(text, Arc::new(Assets), || {
         gpui_platform::current_headless_renderer()
     });
+    cx.allow_parking();
     cx.update(prepare);
     let path = data.path().to_path_buf();
     let window = cx
         .open_window(size(px(1440.), px(900.)), |window, cx| {
-            gpui::AppContext::new(cx, |cx| Khana::new(path, false, window, cx))
+            gpui::AppContext::new(cx, |cx| {
+                let mut khana = Khana::new(path, false, window, cx);
+                khana.shell = "/bin/sh".into();
+                khana
+            })
         })
         .unwrap();
     let mut studio = Studio { cx, window, folder };
@@ -199,9 +224,49 @@ fn shots() {
         cx.notify();
     });
     studio.shot("notifications");
+    studio.act(|khana, window, cx| {
+        khana.close_popup(window, cx);
+        khana.show_bottom(Some(Bottom::Terminal), window, cx);
+    });
+    let typed = |khana: &Khana, text: &str| {
+        let terminal = khana.current().unwrap().terminal.as_ref().unwrap().clone();
+        (terminal, text.to_string())
+    };
+    for (command, answer) in [
+        ("PS1='$ '; clear\r", "$"),
+        ("git status --short\r", "?? internal/auth/limits.go"),
+        ("git --no-pager log --format='%h %an: %s'\r", "Sara:"),
+    ] {
+        studio.act(|khana, _, cx| typed(khana, "").0.read(cx).session.send(command.as_bytes()));
+        studio.wait(answer, |khana, cx| {
+            let (terminal, answer) = typed(khana, answer);
+            let text = screen(&terminal.read(cx).session.term.lock());
+            text.contains(&answer) && text.ends_with('$')
+        });
+    }
+    studio.shot("terminal");
+    studio.act(|khana, window, cx| {
+        khana.show_side(Some(Side::Structure), cx);
+        khana.show_bottom(Some(Bottom::Problems), window, cx);
+        khana.choose_server(cx);
+        khana.code.update(cx, |code, cx| code.go(Want::Hunk(4), cx));
+    });
+    studio.wait("gopls", |khana, _| khana.helper.as_ref().is_some_and(|it| !it.problems.is_empty()));
+    studio.shot("problems");
+    let infra = root("infra");
+    studio.act(move |khana, window, cx| {
+        khana.show_side(Some(Side::Project), cx);
+        khana.show_bottom(None, window, cx);
+        khana.go_project(&infra, cx);
+        khana.pick("main.tf", None, cx);
+        khana.choose_server(cx);
+    });
+    studio
+        .wait("terraform-ls", |khana, _| khana.helper.as_ref().is_some_and(|it| it.state == State::Missing));
+    studio.shot("server-offer");
     let web = root("shop-web");
     studio.act(move |khana, window, cx| {
-        khana.close_popup(window, cx);
+        khana.helper = None;
         khana.go_project(&web, cx);
         let items = khana.member_items(&web);
         khana.open_menu(gpui::point(px(420.), px(90.)), items, window, cx);

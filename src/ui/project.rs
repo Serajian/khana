@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::Khana;
 use super::code::{View, Want};
 use super::editor::{Editor, EditorEvent};
+use super::terminal::Terminal;
 use crate::core::document::Document;
 use crate::core::engine::{Engine, Listing};
 use crate::core::git::{Base, Change, Repo, Status};
@@ -78,6 +79,7 @@ pub struct Project {
     pub message: Entity<Editor>,
     /// The names in its files, for searching.
     pub names: Arc<Mutex<Names>>,
+    pub terminal: Option<Entity<Terminal>>,
     pub busy: bool,
     pub agent: Option<&'static str>,
     /// Who was working here when a file changed.
@@ -194,6 +196,7 @@ impl Khana {
             last: None,
             message,
             names: Arc::default(),
+            terminal: None,
             busy: false,
             agent: None,
             authors: HashMap::new(),
@@ -259,6 +262,11 @@ impl Khana {
             self.toast = self.toast.take().filter(|toast| toast != &root);
             self.show_file(None, cx);
         }
+        self.wake_terminal(cx);
+        if self.live {
+            self.choose_server(cx);
+        }
+        self.show_problems(cx);
         self.remember(cx);
         cx.notify();
     }
@@ -269,7 +277,12 @@ impl Khana {
         self.arrive(cx);
     }
 
-    pub fn close_project(&mut self, root: &Path, cx: &mut Context<Self>) {
+    pub fn close_project(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let gone = root.to_path_buf();
+        self.ask_first(&[root.into()], window, cx, move |this, _, cx| this.drop_project(&gone, cx));
+    }
+
+    fn drop_project(&mut self, root: &Path, cx: &mut Context<Self>) {
         let was_open = self.is_open(root);
         self.leave(cx);
         self.workspace.close(root);
@@ -321,6 +334,15 @@ impl Khana {
         let follow = self.follow && self.is_open(root);
         let Some(project) = self.projects.get_mut(root) else { return };
         project.own.retain(|_, time| time.elapsed() < OWN_WRITE);
+        if let Some(client) =
+            self.helper.as_mut().filter(|it| it.root == root).and_then(|it| it.client.as_mut())
+        {
+            let files = events.iter().filter_map(|event| match event {
+                Event::File(path) => Some(path.clone()),
+                Event::Git => None,
+            });
+            client.changed(&files.collect::<Vec<_>>());
+        }
         // A checkout or a pull writes many files too, but nobody is working on them.
         let git = events.contains(&Event::Git);
         for event in events {
@@ -398,6 +420,13 @@ impl Khana {
         let first = !std::mem::replace(&mut project.ready, true);
         project.listing = listing;
         project.grow_tree();
+        if is_open {
+            if self.live {
+                self.choose_server(cx);
+            }
+            self.feed_server(cx);
+        }
+        let Some(project) = self.projects.get_mut(root) else { return };
         if let Some(path) = project.following.clone() {
             if project.change(&path).is_some() && is_open {
                 self.settings_view_diff();
@@ -520,6 +549,8 @@ impl Khana {
                     code.hunk = hunk;
                 }
             });
+            self.show_problems(cx);
+            self.feed_server(cx);
         }
         cx.notify();
     }
