@@ -30,6 +30,13 @@ Khana، Dusk، Dark، Midnight و Nord تیره‌اند. Paper، Sage و Light 
 - **Notify me when an agent finishes**: پیام تمام شدن کار.
 - **Agent is done after no edits for**: ده ثانیه، یا بیشتر.
 
+## به‌روزرسانی {#updates}
+
+- **Look for a new version once a day**: وقتی نسخه‌ی تازه‌ای باشد، یک پیام خبر می‌دهد. تا **Update** را نزنید چیزی نصب نمی‌شود و نسخه‌ی تازه وقتی باز می‌شود که **Restart** را بزنید یا دفعه‌ی بعد خوانا را باز کنید.
+- **Check now**: همین حالا بپرس.
+
+خوانایی که خودتان ساخته باشید این‌جا فقط شماره‌ی نسخه‌اش را نشان می‌دهد. [از GitHub چه می‌پرسد](safety.md#updates) در صفحه‌ی امنیت آمده است.
+
 ## میان‌برها {#shortcuts}
 
 JetBrains، VS Code یا Custom را انتخاب کنید. Custom از روی یکی از آن دو کپی می‌شود. کنار هر دستور **Change** را بزنید و بعد کلیدهای تازه را. همه‌ی دستورها در [صفحه‌ی میان‌برها](shortcuts.md) هستند.

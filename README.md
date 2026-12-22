@@ -20,7 +20,7 @@ Khana is a light desktop app for reading and reviewing the code that Claude Code
 - **Accept or reject each change.** Restore brings back what you decided. A commit takes everything you did not reject.
 - **Follows the agents.** Each file opens as it is edited, and you get a message when an agent in another project is done.
 - **Keeps many projects in one window,** as tabs you can put into groups.
-- **Reads pull requests** from GitHub and GitLab without touching your branch.
+- **Reads pull requests** from GitHub and GitLab, compared with any branch you choose, without touching yours.
 - **Finds** files, symbols, text and commands with one key, using JetBrains or VS Code shortcuts.
 - **Has the rest at hand:** a terminal for each project, error marks and go to definition from language servers, the Git history, and eight themes.
 
@@ -32,16 +32,16 @@ Khana is a light desktop app for reading and reviewing the code that Claude Code
 
 ## What it leaves alone
 
-Khana writes to your repository only when you reject, restore, edit or commit. It compares in a folder of its own, so your index stays as you staged it. Before each write it checks that the file is still the one you saw. It has no account, sends no statistics and does not look for updates. The guide lists [everything it touches](https://serajian.github.io/khana/guide/safety.html).
+Khana writes to your repository only when you reject, restore, edit or commit. It compares in a folder of its own, so your index stays as you staged it. Before each write it checks that the file is still the one you saw. It has no account and sends no statistics. Once a day it asks GitHub for the newest version, and you can switch that off. The guide lists [everything it touches](https://serajian.github.io/khana/guide/safety.html).
 
 ## Install
 
-Download the app from the [releases page](https://github.com/Serajian/khana/releases). There are builds for Macs with Apple silicon and Intel, and for Linux as AppImage and `tar.gz`.
+Download the app from the [releases page](https://github.com/Serajian/khana/releases). There are builds for Macs with Apple silicon and Intel, and for Linux as AppImage and `tar.gz`. When there is a new version, Khana tells you and installs it with one press on **Update**.
 
 > [!NOTE]
 > The apps are not signed. On a Mac, open Khana once, then allow it in **System Settings → Privacy & Security → Open Anyway**.
 
-If there is no release yet, or you like to build it yourself, you need git, [Rust](https://rustup.rs) and, on a Mac, the Xcode command line tools. On Debian and Ubuntu run `packaging/linux-packages.sh` first.
+To build it yourself you need git, [Rust](https://rustup.rs) and, on a Mac, the Xcode command line tools. On Debian and Ubuntu run `packaging/linux-packages.sh` first.
 
 ```sh
 git clone https://github.com/Serajian/khana

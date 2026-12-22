@@ -6,7 +6,7 @@ Khana is a desktop app for reading and reviewing code that Claude Code, Codex an
 
 ## Install
 
-Download the file for your system from the [releases page](https://github.com/Serajian/khana/releases). If there is no release yet, [build it yourself](#build-it-yourself).
+Download the file for your system from the [releases page](https://github.com/Serajian/khana/releases). You can also [build it yourself](#build-it-yourself).
 
 ### macOS
 
@@ -14,7 +14,7 @@ Download the file for your system from the [releases page](https://github.com/Se
 2. Open it once. macOS refuses, because the app is not signed by a registered Apple developer.
 3. Open **System Settings → Privacy & Security**, scroll down and press **Open Anyway**.
 
-You do this only once for each version.
+You do this only for a file from the browser. An [update](#updates) from inside Khana opens without it.
 
 ### Linux
 
@@ -39,6 +39,12 @@ If the window stays black, the Vulkan driver is the likely cause. This makes Kha
 VK_ICD_FILENAMES=/none ./Khana-*.AppImage
 ```
 
+### Updates
+
+When there is a new version, Khana tells you in the corner of the window. Press **Update**, go on working, and press **Restart** when it suits you. You can [switch this off](settings.md#updates).
+
+If macOS does not let Khana replace itself, allow it under **Privacy & Security → App Management**, or put the new version in its place by hand.
+
 ### Build it yourself
 
 You need [Rust](https://rustup.rs) and git. On a Mac you also need the Xcode command line tools, on Debian or Ubuntu the packages that `packaging/linux-packages.sh` installs.
@@ -51,7 +57,7 @@ cargo run --release
 
 ## Your first review
 
-1. Press **Open a project folder** and choose a folder with a Git repository. You can also start Khana with a folder: `khana ~/code/api-server`.
+1. Press **Open a project folder** and choose a folder with a Git repository. You can also start Khana with a folder: `khana ~/code/api-server`. If Khana is open already, the folder opens there.
 2. Let your agent work in that folder.
 3. Press <kbd>F7</kbd>. Khana opens the first changed file at its first change. Each press goes one change further, and on into the next file.
 4. Press **Accept** to keep a change or **Reject** to put the old code back.

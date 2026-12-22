@@ -38,7 +38,7 @@
   "leave-2": "Your files",
   "leave-2-text": "It writes only when you reject, restore, edit or commit, and never over an edit you have not seen.",
   "leave-3": "Your privacy",
-  "leave-3-text": "No account, no statistics, no update checks.",
+  "leave-3-text": "No account and no statistics. Once a day it asks GitHub for the newest version, and you can switch that off.",
   "leave-more": "Everything Khana touches, on one page",
   "get-title": "Get Khana",
   "get-download": "Download", "get-how": "How to install",

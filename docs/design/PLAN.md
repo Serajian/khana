@@ -46,6 +46,8 @@
 | `src/core/lsp.rs` | Language server client: diagnostics and definitions |
 | `src/core/pulls.rs` | Pull requests through `gh`, `glab` or a token |
 | `src/core/store.rs` | Settings and session on disk |
+| `src/core/instance.rs` | One Khana for each data folder; a second one hands over its folders |
+| `src/core/update.rs` | Newest release on GitHub, download, check, replacement of the installed app |
 | `src/theme.rs`, `src/keymap.rs`, `src/icons.rs` | The eight themes, the shortcut sets, the icons |
 | `src/ui/*.rs` | Window, tabs, panels, code view, palette, editor, terminal |
 
@@ -60,6 +62,7 @@ Each task ends with its tests passing, a commit and a push.
 - [x] **5. Around the code.** Git panel, Pulls panel, resource usage.
 - [x] **6. Shipping.** Measured memory and size, macOS app, Linux AppImage, CI and release workflows.
 - [x] **7. Documentation.** English and Persian README, contributing guide, documentation site.
+- [x] **8. After the first builds.** A pull request compared with any branch, one Khana for each data folder, updates on request.
 
 ## Review focus
 

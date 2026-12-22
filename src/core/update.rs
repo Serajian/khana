@@ -22,6 +22,9 @@ const ARCH: &str = env::consts::ARCH;
 /// Next to the old version, because a file can only be swapped in one step on the same disk.
 const DESK: &str = ".khana-update";
 
+const HELD: &str = "macOS does not let Khana replace itself. Allow it in System Settings under \
+    Privacy & Security, App Management, or put the new version in its place by hand.";
+
 /// How this Khana was installed. One that somebody has built is not updated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -169,7 +172,7 @@ impl Place {
                 run(Command::new("ditto").args(["-x", "-k"]).args([&file, desk]))?;
                 let (new, old) = (desk.join("Khana.app"), desk.join("old.app"));
                 starts(&new.join("Contents/MacOS/khana"), version)?;
-                fs::rename(app, &old)?;
+                fs::rename(app, &old).context(HELD)?;
                 fs::rename(&new, app).inspect_err(|_| {
                     let _ = fs::rename(&old, app);
                 })?;
@@ -373,6 +376,12 @@ pub mod tests {
         pack(&new, "ditto", &["-c", "-k", "--keepParent", "Khana.app", "a.zip"]);
         let archive = fs::read(new.path().join("a.zip")).unwrap();
         let place = Place::App(app.clone());
+        let lock = |flag| pack(&home, "chflags", &[flag, "Khana.app"]);
+        lock("uchg");
+        let error = put(&place, &archive, &release(&archive)).unwrap_err();
+        lock("nouchg");
+        assert!(error.to_string().contains("App Management"), "{error}");
+        assert_eq!(says(&app.join("Contents/MacOS/khana")), "khana 0.1.0\n");
         put(&place, &archive, &release(&archive)).unwrap();
         assert_eq!(says(&app.join("Contents/MacOS/khana")), "khana 0.2.0\n");
         assert!(!app.join("Contents/old").exists());

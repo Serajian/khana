@@ -66,4 +66,4 @@ It needs Python 3 and [mdBook](https://rust-lang.github.io/mdBook/) 0.5. The col
 1. Set the version in `Cargo.toml`, run `cargo check` and commit.
 2. `git tag v0.2.0 && git push origin v0.2.0`
 
-GitHub builds the apps for both systems and puts them into a draft release. Read it, then publish it by hand.
+GitHub builds the apps for both systems and puts them into a draft release. Try the files, then publish it by hand. From then on every installed Khana offers it.

@@ -14,6 +14,8 @@ The Pulls panel lists the open pull requests of a GitHub project and the open me
 
 Click one to read its changes in the same three views. It is read only: your branch and your files stay as they are.
 
+Khana compares it with the branch it wants to go into. To see it against another one, choose that branch under **Compare with**, above the files. All branches of the server are in the list.
+
 ## Sign in
 
 1. If you use [`gh`](https://cli.github.com) or [`glab`](https://gitlab.com/gitlab-org/cli) and are signed in there, there is nothing to do.

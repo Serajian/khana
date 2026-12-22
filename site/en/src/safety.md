@@ -16,19 +16,31 @@ A pull request is fetched into that same folder. It creates no branch, no remote
 
 ## Your files
 
-Before every write, Khana reads the file again and compares it with what was on your screen. If they differ, it writes nothing.
+Before every write, Khana reads the file again and compares it with what was on your screen. If they differ, it writes nothing. The same holds when a file or folder of yours is in the way of one that has to come back.
+
+**Commit** refuses while a merge has conflicts. If Git or one of your hooks stops a commit, your staged files are as they were before.
 
 ## The network
 
-Khana sends no statistics and does not look for updates. It connects only for these:
+Khana sends no statistics. It connects only for these:
 
 | When | To whom |
 |---|---|
 | The Pulls panel is open | GitHub and GitLab, through `gh`, `glab` or `curl` |
 | You open a pull request | the server of that repository, through `git` |
 | You press Install for a language server | the package server of that language |
+| Once a day, unless you switch it off | GitHub, to read the number of the newest version |
+| You press Update | GitHub, to get that version |
 
 Language servers and the programs in your terminal do what they always do.
+
+## Updates
+
+The daily question says nothing about you. As on every website, GitHub sees the address of your network. The switch is in [the settings](settings.md#updates), and a Khana that you have built yourself never asks.
+
+When you press **Update**, Khana gets the file and compares its fingerprint with the one GitHub keeps. Then it starts the new version once to ask for its number. Only after that does it take the place of the old one. If anything fails, the old one stays.
+
+The fingerprint finds a damaged download. It cannot help if somebody takes over the Khana repository, because the apps carry no signature of their own.
 
 ## Keys and tokens
 
