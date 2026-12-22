@@ -173,7 +173,14 @@ pub mod tests {
         session.send(&b"stty size; sleep 30\r"[..]);
         wait("the new size", || screen(&session.term.lock()).contains("7 33"));
         wait("sleep to be in front", || session.busy());
-        session.send(&b"\x03"[..]);
+        // More than once, because the shell loses a Ctrl+C that comes just before it starts the program.
+        wait("sleep to end", || {
+            let ended = !session.busy();
+            if !ended {
+                session.send(&b"\x03"[..]);
+            }
+            ended
+        });
         session.send(&b"exit\r"[..]);
         wait("the end", || {
             std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(event, Event::ChildExit(_)))
