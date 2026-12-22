@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use alacritty_terminal::grid::Dimensions;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use tempfile::TempDir;
 
@@ -350,6 +351,73 @@ fn the_vs_code_palette_listens_to_signs(cx: &mut TestAppContext) {
     screen.cx.simulate_input("LINE 20 is");
     screen.settle();
     assert_eq!(screen.results(), ["line 20 is new"]);
+}
+
+#[gpui::test]
+fn the_size_of_text_changes_by_key_and_is_remembered(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    let main = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+    let size = |screen: &Screen| screen.get(|khana| khana.settings.text_size);
+    let mut seen = vec![size(&screen)];
+    // On many keyboards the plus is a key of its own, on others it needs Shift.
+    for key in ["=", "+", "-", "-", "-"] {
+        screen.keys(&format!("{main}-{key}"));
+        seen.push(size(&screen));
+    }
+    assert_eq!(seen, [13.5, 15., 17., 15., 13.5, 12.]);
+    let mut ends = Vec::new();
+    for command in [Command::Larger, Command::Smaller] {
+        (0..12).for_each(|_| screen.run(command));
+        ends.push(size(&screen));
+    }
+    assert_eq!(ends, [28., 11.]);
+    assert_eq!(size(&Screen::open(&data, cx)), 11.);
+}
+
+#[gpui::test]
+fn the_plus_stays_with_the_command_the_user_gave_it_to(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    let plus = if cfg!(target_os = "macos") { "cmd-+" } else { "ctrl-+" };
+    screen.act(|khana, cx| {
+        khana.change_settings(cx, |settings| {
+            settings.keys.keymap = Keymap::Custom;
+            settings.keys.set(Command::Wrap, plus);
+        });
+    });
+    screen.keys(plus);
+    assert_eq!(screen.get(|khana| (khana.settings.wrap, khana.settings.text_size)), (true, 13.5));
+}
+
+#[gpui::test]
+fn a_size_nobody_can_read_is_not_used(cx: &mut TestAppContext) {
+    let data = TempDir::new().unwrap();
+    for (written, used) in [("0", 11.), ("900", 28.), ("16", 16.)] {
+        fs::write(data.path().join("settings.json"), format!("{{\"text_size\":{written}}}")).unwrap();
+        assert_eq!(Screen::open(&data, cx).get(|khana| khana.settings.text_size), used);
+    }
+}
+
+#[gpui::test]
+fn larger_text_reaches_the_terminal(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.run(Command::Terminal);
+    let root = root(&project);
+    let columns = |screen: &Screen| {
+        screen.khana.read_with(&screen.cx, |khana, cx| {
+            let terminal = khana.projects[&root].terminal.as_ref().unwrap();
+            terminal.read(cx).session.term.lock().columns()
+        })
+    };
+    let before = columns(&screen);
+    let key = screen.get(|khana| khana.settings.keys.key(Command::Larger).to_string());
+    (0..3).for_each(|_| screen.keys(&key));
+    let after = columns(&screen);
+    // From 13.5 to 19 pixels.
+    let expected = before as f32 * 13.5 / 19.;
+    assert!((after as f32 - expected).abs() < 2., "{before} columns became {after}");
 }
 
 #[gpui::test]

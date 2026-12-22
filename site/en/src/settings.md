@@ -22,6 +22,7 @@ Khana, Dusk, Dark, Midnight and Nord are dark. Paper, Sage and Light are light. 
 ## Reading
 
 - **Default diff view**: the view a changed file opens in.
+- **Text size**: from 11 to 28 pixels, for code, for the terminal and while you edit. <kbd>⌘=</kbd> and <kbd>⌘-</kbd>, or <kbd>Ctrl+=</kbd> and <kbd>Ctrl+-</kbd>, change it from anywhere. The names and buttons around the code keep their size.
 - **Wrap long lines**
 - **Hide unchanged lines**
 

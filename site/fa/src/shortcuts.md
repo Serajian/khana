@@ -19,6 +19,8 @@
 | Mark file as viewed | `⌥V` | `Alt+V` | `⌥V` | `Alt+V` |
 | Follow the agent | `⌥F` | `Alt+F` | `⌥F` | `Alt+F` |
 | Wrap long lines | – | – | `⌥Z` | `Alt+Z` |
+| Larger text | `⌘=` | `Ctrl+=` | `⌘=` | `Ctrl+=` |
+| Smaller text | `⌘-` | `Ctrl+-` | `⌘-` | `Ctrl+-` |
 | Bookmark this change | `F3` | `F11` | – | – |
 | Project | `⌘1` | `Alt+1` | `⇧⌘E` | `Ctrl+Shift+E` |
 | Changes | `⌘0` | `Alt+0` | `⌃⇧G` | `Ctrl+Shift+G` |

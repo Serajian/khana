@@ -339,6 +339,8 @@ impl Khana {
             run("Wrap long lines", Command::Wrap).on(now.wrap),
             entry("Hide unchanged lines", |this, _, cx| this.change_settings(cx, |it| it.fold = !it.fold))
                 .on(now.fold),
+            run("Larger text", Command::Larger),
+            run("Smaller text", Command::Smaller),
             run("Follow the agent", Command::Follow).on(self.follow),
             entry("Notify me when an agent finishes", |this, _, cx| {
                 this.change_settings(cx, |settings| settings.notify = !settings.notify);

@@ -25,7 +25,7 @@ mod usage;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use self::bottom::Bottom;
 use self::code::{CodeEvent, CodeView, View};
 use self::editor::Editor;
-use self::kit::{Look, UI_FONT, theme};
+use self::kit::{CODE_SIZE, Look, UI_FONT, theme};
 use self::project::{Project, Shown, Sort};
 use self::servers::Helper;
 use self::updates::Update;
@@ -84,6 +84,8 @@ pub enum Side {
 #[serde(default)]
 pub struct Settings {
     pub theme: ThemeId,
+    /// The size of code, in pixels.
+    pub text_size: f32,
     pub keys: Keys,
     pub wrap: bool,
     pub fold: bool,
@@ -100,6 +102,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             theme: ThemeId::default(),
+            text_size: CODE_SIZE,
             keys: Keys::default(),
             wrap: false,
             fold: true,
@@ -109,6 +112,27 @@ impl Default for Settings {
             diff: View::Unified,
             sort: Sort::Folder,
         }
+    }
+}
+
+/// The sizes of code to choose from.
+pub const TEXT_SIZES: &[f32] = &[11., 12., 13.5, 15., 17., 19., 22., 25., 28.];
+
+impl Settings {
+    fn load(path: &Path) -> Self {
+        let mut settings: Settings = store::load(path);
+        settings.text_size = settings.text_size.clamp(TEXT_SIZES[0], TEXT_SIZES[TEXT_SIZES.len() - 1]);
+        settings
+    }
+
+    fn resize_text(&mut self, larger: bool) {
+        let now = self.text_size;
+        let next = if larger {
+            TEXT_SIZES.iter().find(|size| **size > now)
+        } else {
+            TEXT_SIZES.iter().rfind(|size| **size < now)
+        };
+        self.text_size = next.copied().unwrap_or(now);
     }
 }
 
@@ -231,7 +255,7 @@ pub struct Khana {
 
 impl Khana {
     pub fn new(data: PathBuf, live: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let settings: Settings = store::load(&data.join("settings.json"));
+        let settings = Settings::load(&data.join("settings.json"));
         let session: Session = store::load(&data.join("session.json"));
         let code = cx.new(CodeView::new);
         let focus = cx.focus_handle();
@@ -401,7 +425,7 @@ impl Khana {
     }
 
     fn apply_settings(&mut self, cx: &mut Context<Self>) {
-        cx.set_global(Look(self.settings.theme));
+        cx.set_global(Look { theme: self.settings.theme, text: self.settings.text_size });
         bind_keys(&self.settings.keys, cx);
         self.show_view(cx);
         cx.refresh_windows();
@@ -458,6 +482,8 @@ impl Khana {
             }
             Command::Follow => self.toggle_follow(cx),
             Command::Wrap => self.change_settings(cx, |settings| settings.wrap = !settings.wrap),
+            Command::Larger => self.change_settings(cx, |settings| settings.resize_text(true)),
+            Command::Smaller => self.change_settings(cx, |settings| settings.resize_text(false)),
             Command::Bookmark => self.toggle_mark(cx),
             // The first press goes to the tree, and only the second one hides it.
             Command::Project if self.side == Some(Side::Project) && !self.tree_focus.is_focused(window) => {
@@ -764,6 +790,10 @@ fn bind_keys(keys: &Keys, cx: &mut App) {
     if cfg!(target_os = "macos") {
         all.push(bind("cmd-m", Minimize, None, cx));
     }
+    if let Some(main) = keys.key(Command::Larger).strip_suffix('=') {
+        // The plus is on this key, and some keyboards have one of its own. A key set below goes first.
+        all.push(bind(&format!("{main}+"), Run(Command::Larger), None, cx));
+    }
     for (command, ..) in COMMANDS {
         let key = keys.key(*command);
         if key.is_empty() || key == DOUBLE_SHIFT {
@@ -779,7 +809,9 @@ fn bind_keys(keys: &Keys, cx: &mut App) {
             | Command::Git
             | Command::Structure
             | Command::Bookmarks
-            | Command::Problems => None,
+            | Command::Problems
+            | Command::Larger
+            | Command::Smaller => None,
             _ => Some("!Terminal"),
         };
         all.push(bind(key, Run(*command), context, cx));
@@ -820,6 +852,10 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("Mark File as Viewed", Run(Command::Viewed)),
             MenuItem::action("Follow the Agent", Run(Command::Follow)),
         ]),
+        Menu::new("View").items([
+            MenuItem::action("Larger Text", Run(Command::Larger)),
+            MenuItem::action("Smaller Text", Run(Command::Smaller)),
+        ]),
         Menu::new("Window").items([MenuItem::action("Minimize", Minimize), MenuItem::action("Zoom", Zoom)]),
     ]
 }
@@ -836,7 +872,7 @@ pub fn prepare(cx: &mut App) {
     if let Err(error) = cx.text_system().add_fonts(fonts.map(Into::into).into()) {
         eprintln!("khana: the fonts did not load: {error:#}");
     }
-    cx.set_global(Look(ThemeId::default()));
+    cx.set_global(Look { theme: ThemeId::default(), text: CODE_SIZE });
 }
 
 /// Opens the window, with the project folders given on the command line.
