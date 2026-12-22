@@ -11,6 +11,23 @@ mod ui;
 
 use std::path::PathBuf;
 
+/// Writes what goes wrong in gpui and its graphics to the terminal Khana was started from.
+struct Complaints;
+
+impl log::Log for Complaints {
+    fn enabled(&self, about: &log::Metadata) -> bool {
+        about.level() <= log::max_level()
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("{} {}: {}", record.level(), record.target(), record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
 fn main() {
     let mut paths = Vec::new();
     for argument in std::env::args_os().skip(1) {
@@ -19,6 +36,11 @@ fn main() {
             Some("--help" | "-h") => return println!("Usage: khana [project folder]…"),
             _ => paths.push(PathBuf::from(argument)),
         }
+    }
+    // `KHANA_LOG=debug` tells more, for a bug report.
+    let level = std::env::var("KHANA_LOG").ok().and_then(|level| level.parse().ok());
+    if log::set_logger(&Complaints).is_ok() {
+        log::set_max_level(level.unwrap_or(log::LevelFilter::Error));
     }
     gpui_platform::application().with_assets(icons::Assets).run(|cx| ui::launch(paths, cx));
 }

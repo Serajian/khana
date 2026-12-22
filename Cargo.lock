@@ -2986,6 +2986,7 @@ dependencies = [
  "gpui_platform_apple",
  "imara-diff",
  "libc",
+ "log",
  "notify",
  "regex",
  "serde",
