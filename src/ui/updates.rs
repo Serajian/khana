@@ -47,7 +47,7 @@ impl Khana {
     }
 
     pub fn update_is_due(&self) -> bool {
-        let long_ago = |time: SystemTime| time.elapsed().is_ok_and(|it| it >= DAY);
+        let long_ago = |time: SystemTime| time.elapsed().map_or(true, |it| it >= DAY);
         self.place.is_some()
             && self.settings.updates
             && self.update.is_none()

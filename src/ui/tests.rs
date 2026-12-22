@@ -819,6 +819,9 @@ fn a_new_version_is_offered_and_never_forced(cx: &mut TestAppContext) {
     assert!(!screen.get(|khana| khana.update_is_due()));
     screen.act(|khana, _| khana.looked = Some(std::time::SystemTime::now() - Duration::from_secs(25 * 3600)));
     assert!(screen.get(|khana| khana.update_is_due()));
+    // The clock was wrong when it asked last.
+    screen.act(|khana, _| khana.looked = Some(std::time::SystemTime::now() + Duration::from_secs(3600)));
+    assert!(screen.get(|khana| khana.update_is_due()));
     screen.act(|khana, cx| khana.change_settings(cx, |settings| settings.updates = false));
     assert!(!screen.get(|khana| khana.update_is_due()));
 }
