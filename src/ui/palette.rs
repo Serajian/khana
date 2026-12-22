@@ -408,9 +408,9 @@ impl Khana {
         ];
         for (label, side, command) in panels {
             let verb = if self.side == Some(side) { "Hide" } else { "Show" };
-            let flip = move |this: &mut Khana, _: &mut Window, cx: &mut Context<Khana>| {
+            let flip = move |this: &mut Khana, window: &mut Window, cx: &mut Context<Khana>| {
                 let side = if this.side == Some(side) { None } else { Some(side) };
-                this.show_side(side, cx);
+                this.turn_side(side, window, cx);
             };
             all.push(Entry {
                 key: keys.text(command).into(),

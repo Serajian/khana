@@ -153,7 +153,7 @@ impl Khana {
                 .rounded(px(6.))
                 .hover(|style| style.bg(t.sel))
                 .tooltip(tip(self.hint("Show the changes", Command::Changes)))
-                .on_click(cx.listener(|this, _, _, cx| this.show_side(Some(Side::Changes), cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.go_changes(window, cx)))
                 .child(div().text_color(t.strong).child("Not committed yet"))
                 .child(
                     div()

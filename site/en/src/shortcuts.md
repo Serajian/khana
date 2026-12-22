@@ -136,6 +136,6 @@ You do not have to learn this list. Rest the mouse on a button and Khana shows i
 | Enter | open the file | edit the file |
 | Space | open the file | mark the file as viewed |
 
-The keys of **Project** and **Changes** go to the list first. Press them again to close the panel. Tab goes on to every other button, and Enter or Space presses it.
+The keys of **Project** and **Changes** go to the list first, and **Changes** also opens the first changed file. Press them again to close the panel. The arrow keys work as soon as the panel is open, unless you are writing, in the terminal or in the code. Tab goes on to every other button, and Enter or Space presses it.
 
 A Mac keeps `⌃→` and `⌃←` for its desktops when you have more than one. There `⇧⌘]` and `⇧⌘[` also go to the next and the previous file tab. On Linux these are `Ctrl+PageDown` and `Ctrl+PageUp`.
