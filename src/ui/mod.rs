@@ -27,7 +27,6 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
@@ -46,7 +45,6 @@ use self::kit::{CODE_SIZE, Look, UI_FONT, theme};
 use self::project::{Project, Shown, Sort};
 use self::servers::Helper;
 use self::updates::Update;
-use crate::core::document::Document;
 use crate::core::instance::First;
 use crate::core::processes::{Monitor, Sample};
 use crate::core::store;
@@ -175,15 +173,17 @@ pub struct Note {
     time: SystemTime,
 }
 
-/// An edit that is not saved yet. It waits while the user looks at other files.
+/// The file the user writes in. It is saved by itself after a short pause.
 pub struct Editing {
     root: PathBuf,
-    document: Arc<Document>,
-    /// The text it started from.
-    before: String,
-    /// The file ends its lines the Windows way.
-    windows: bool,
+    path: String,
+    /// What was on disk before the edit, for Cancel.
+    first: String,
+    /// What is on disk, as far as Khana knows.
+    disk: String,
     editor: Entity<Editor>,
+    /// Waits for a pause to save.
+    pause: Option<Task<()>>,
 }
 
 struct Rename {
@@ -438,6 +438,7 @@ impl Khana {
     }
 
     pub fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.finish_edit(cx);
         self.view = view;
         if view != View::Code && self.settings.diff != view {
             self.change_settings(cx, |settings| settings.diff = view);

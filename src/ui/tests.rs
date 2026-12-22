@@ -92,6 +92,13 @@ impl Screen {
         }
     }
 
+    /// Starts an edit of the file in front.
+    fn write(&mut self) {
+        let khana = self.khana.clone();
+        self.cx.update(|window, cx| khana.update(cx, |khana, cx| khana.start_edit(window, cx)));
+        self.settle();
+    }
+
     fn keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.settle();
@@ -438,13 +445,13 @@ fn an_edit_is_saved_and_keeps_windows_line_ends(cx: &mut TestAppContext) {
     let project = Fixture::with(&[("a.txt", "one\r\ntwo\r\n")]);
     let mut screen = Screen::with(&[&project], &data, cx);
     screen.act(|khana, cx| khana.pick("a.txt", None, cx));
-    let khana = screen.khana.clone();
-    screen.cx.update(|window, cx| khana.update(cx, |khana, cx| khana.start_edit(window, cx)));
+    screen.write();
     screen.cx.simulate_input("x\n");
-    screen.keys(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" });
+    screen.cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" });
     assert_eq!(disk(&project, "a.txt"), "x\r\none\r\ntwo\r\n");
-    assert!(screen.get(|khana| khana.editing.is_none()));
+    screen.settle();
     assert_eq!(screen.changed(), ["a.txt"]);
+    assert!(screen.get(|khana| khana.editing_here().is_some()), "saving does not end the edit");
 }
 
 #[gpui::test]
@@ -631,18 +638,92 @@ fn an_old_place_does_not_stand_for_the_whole_file(cx: &mut TestAppContext) {
 fn escape_does_not_drop_an_edit(cx: &mut TestAppContext) {
     let (project, data) = (two_changes(), TempDir::new().unwrap());
     let mut screen = Screen::with(&[&project], &data, cx);
-    let khana = screen.khana.clone();
-    let start = |screen: &mut Screen| {
-        screen.cx.update(|window, cx| khana.update(cx, |khana, cx| khana.start_edit(window, cx)));
-        screen.settle();
-    };
-    start(&mut screen);
-    screen.keys("escape");
-    assert!(screen.get(|khana| khana.editing_here().is_none()), "nothing was written yet");
-    start(&mut screen);
+    screen.write();
     screen.cx.simulate_input("mine");
-    screen.keys("escape");
+    screen.cx.simulate_keystrokes("escape");
+    assert!(screen.get(|khana| khana.editing.is_none()));
+    assert!(disk(&project, "a.go").contains("mine"));
+}
+
+#[gpui::test]
+fn an_edit_is_in_the_changes_while_the_user_writes(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.act(|khana, cx| khana.pick("same.go", None, cx));
+    screen.write();
+    screen.cx.simulate_input("mine\n");
+    assert_eq!(disk(&project, "same.go"), "same\n", "not with each letter");
+    screen.settle();
+    assert_eq!(disk(&project, "same.go"), "mine\nsame\n");
+    assert_eq!(screen.changed(), ["a.go", "b.go", "same.go"]);
+    screen.act(|khana, cx| khana.remember(cx));
+    assert!(screen.get(|khana| khana.editing_here().is_some()), "the user goes on writing");
+    screen.cx.simulate_input("more\n");
+    screen.settle();
+    assert_eq!(disk(&project, "same.go"), "mine\nmore\nsame\n");
+    assert!(screen.get(|khana| khana.current().unwrap().authors.is_empty()), "this was not an agent");
+}
+
+#[gpui::test]
+fn looking_at_a_change_ends_the_edit(cx: &mut TestAppContext) {
+    let looks: [fn(&mut Khana, &mut gpui::Context<Khana>); 4] = [
+        |khana, cx| khana.pick("a.go", Some(Want::Hunk(0)), cx),
+        |khana, cx| khana.step(true, cx),
+        |khana, cx| khana.set_view(View::Split, cx),
+        |khana, cx| khana.pick("b.go", None, cx),
+    ];
+    for look in looks {
+        let (project, data) = (two_changes(), TempDir::new().unwrap());
+        let mut screen = Screen::with(&[&project], &data, cx);
+        screen.write();
+        screen.cx.simulate_input("mine\n");
+        screen.act(look);
+        assert!(screen.get(|khana| khana.editing.is_none()));
+        assert!(disk(&project, "a.go").contains("mine\n"));
+        screen.act(|khana, cx| khana.pick("a.go", None, cx));
+        assert_eq!(screen.hunks(), 3);
+    }
+}
+
+#[gpui::test]
+fn cancel_puts_back_what_was_there_before_the_edit(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    let before = disk(&project, "a.go");
+    screen.write();
+    screen.cx.simulate_input("mine");
+    screen.settle();
+    assert_ne!(disk(&project, "a.go"), before);
+    screen.act(|khana, cx| khana.cancel_edit(cx));
+    assert_eq!(disk(&project, "a.go"), before);
+    assert!(screen.get(|khana| khana.editing.is_none()));
+}
+
+#[gpui::test]
+fn an_edit_and_an_agent_do_not_overwrite_each_other(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.write();
+    screen.cx.simulate_input("mine\n");
+    screen.settle();
+    // Everything is saved, so the editor takes what the agent has written.
+    let agent = format!("agent\n{}", disk(&project, "a.go"));
+    screen.edit(&project, "a.go", &agent);
+    screen.cx.simulate_input("more\n");
+    screen.settle();
+    let both = disk(&project, "a.go");
+    assert!(both.starts_with("agent\n") && both.contains("mine\n") && both.contains("more\n"), "{both}");
+    assert!(screen.get(|khana| khana.notice.is_none()));
+
+    // Now there is something that is not saved yet.
+    screen.cx.simulate_input("lost?");
+    project.write("a.go", "agent again\n");
+    screen.settle();
+    assert_eq!(disk(&project, "a.go"), "agent again\n");
     assert!(screen.get(|khana| khana.editing_here().is_some() && khana.notice.is_some()));
+    screen.act(|khana, cx| khana.cancel_edit(cx));
+    assert_eq!(disk(&project, "a.go"), "agent again\n");
+    assert!(screen.get(|khana| khana.editing.is_none()));
 }
 
 #[gpui::test]
@@ -927,29 +1008,24 @@ fn the_usage_names_what_needs_the_most(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_edit_is_still_there_after_looking_at_another_file(cx: &mut TestAppContext) {
+fn an_edit_that_cannot_be_saved_is_kept(cx: &mut TestAppContext) {
     let (project, data) = (two_changes(), TempDir::new().unwrap());
     let mut screen = Screen::with(&[&project], &data, cx);
-    let khana = screen.khana.clone();
-    let start = |window: &mut gpui::Window, cx: &mut gpui::App| {
-        khana.update(cx, |khana, cx| khana.start_edit(window, cx));
-    };
-    screen.cx.update(start);
+    screen.write();
     screen.cx.simulate_input("mine");
+    project.write("a.go", "agent\n");
     let here = |screen: &Screen| screen.get(|khana| khana.editing_here().is_some());
     screen.act(|khana, cx| khana.pick("b.go", None, cx));
     assert!(!here(&screen));
     // Neither another edit nor closing may throw it away.
-    screen.cx.update(start);
+    screen.write();
     assert!(!here(&screen));
-    let text = "Save or cancel your edit of a.go first.";
-    assert_eq!(screen.get(|khana| khana.notice.clone()).as_deref(), Some(text));
+    assert!(screen.get(|khana| khana.notice.as_ref().is_some_and(|it| it.contains("a.go"))));
     screen.act(|khana, cx| khana.close_tab("a.go", cx));
     let root = root(&project);
+    let khana = screen.khana.clone();
     screen.cx.update(|window, cx| khana.update(cx, |khana, cx| khana.close_project(&root, window, cx)));
     screen.act(|khana, cx| khana.pick("a.go", None, cx));
     assert!(here(&screen));
-    screen.act(|khana, cx| khana.save_edit(cx));
-    assert!(disk(&project, "a.go").contains("mine"));
-    assert!(!here(&screen));
+    assert_eq!(disk(&project, "a.go"), "agent\n");
 }

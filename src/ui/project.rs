@@ -28,6 +28,8 @@ use crate::core::watch::{Event, Watch};
 const SETTLE: Duration = Duration::from_millis(120);
 /// Events for a file Khana has just written itself are not an agent's work.
 const OWN_WRITE: Duration = Duration::from_millis(1500);
+/// How long the user has to stop writing before the edit is saved.
+const PAUSE: Duration = Duration::from_millis(500);
 
 /// The part of a project that comes back after a restart.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -292,6 +294,7 @@ impl Khana {
     }
 
     pub fn go_project(&mut self, root: &Path, cx: &mut Context<Self>) {
+        self.finish_edit(cx);
         self.leave(cx);
         self.workspace.go(root);
         self.arrive(cx);
@@ -307,6 +310,7 @@ impl Khana {
         self.leave(cx);
         self.workspace.close(root);
         self.projects.remove(root);
+        self.editing.take_if(|editing| editing.root == root);
         self.notes.retain(|note| note.root != root);
         self.toast = self.toast.take().filter(|toast| toast != root);
         if was_open {
@@ -487,6 +491,7 @@ impl Khana {
 
     /// Opens a file in a tab. Without `want`, at the place it was left.
     pub fn open(&mut self, path: &str, want: Option<Want>, cx: &mut Context<Self>) {
+        self.finish_edit(cx);
         self.leave(cx);
         let Some(project) = self.current_mut() else { return };
         let was_reading = project.pull.take().is_some();
@@ -576,6 +581,8 @@ impl Khana {
         let hunk = tab.filter(|tab| tab.seen && matches!(want, Some(Want::Row(..)))).map(|tab| tab.hunk);
         project.settle_marks(&document);
         project.document = Some(document.clone());
+        self.renew_edit(root, &document, cx);
+        let Some(project) = self.projects.get_mut(root) else { return };
         let marks = project.marked_lines(&document.path);
         if is_open && project.pull.is_none() {
             self.code.update(cx, |code, cx| {
@@ -592,10 +599,12 @@ impl Khana {
     }
 
     pub fn close_tab(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.finish_edit(cx);
         self.leave(cx);
-        let edited = self.editing.as_ref().is_some_and(|it| it.document.path == path);
-        if edited && self.current().is_some_and(|it| self.keeps_edit(std::slice::from_ref(&it.root), cx)) {
-            return self.ask_to_save(cx);
+        // Only an edit that cannot be saved is still there.
+        if self.editing.as_ref().is_some_and(|it| it.path == path && self.is_open(&it.root)) {
+            self.save_edit(cx);
+            return;
         }
         let Some(project) = self.current_mut() else { return };
         let reading = project.pull.is_some();
@@ -621,6 +630,7 @@ impl Khana {
 
     /// Goes to the next or the previous change, through all files.
     pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.finish_edit(cx);
         self.settings_view_diff();
         self.follow = false;
         if self.current().is_some_and(|project| project.pull.is_some()) {
@@ -689,6 +699,9 @@ impl Khana {
 
     /// Accepts or rejects the change in front.
     pub fn resolve(&mut self, accept: bool, cx: &mut Context<Self>) {
+        if self.editing_here().is_some() {
+            return;
+        }
         let at = self.code.read(cx).hunk;
         // A pull request in front hides the file this would change.
         let ready = |project: &&mut Project| !project.busy && project.pull.is_none();
@@ -779,6 +792,9 @@ impl Khana {
 
     /// From now on, only new changes count.
     pub fn count_from_now(&mut self, cx: &mut Context<Self>) {
+        if !self.save_edit(cx) {
+            return;
+        }
         self.decide(
             cx,
             |repo, review| {
@@ -798,6 +814,9 @@ impl Khana {
             return;
         }
         let field = project.message.clone();
+        if !self.save_edit(cx) {
+            return;
+        }
         self.decide(
             cx,
             move |repo, _| repo.commit(&message),
@@ -841,39 +860,29 @@ impl Khana {
     }
 
     pub fn start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing_here().is_some() || !self.save_edit(cx) {
+            return;
+        }
         let Some(project) = self.current().filter(|project| project.pull.is_none()) else { return };
         let Some(document) = project.open_document().filter(|it| it.can_edit()) else { return };
-        if self.keeps_edit(&self.roots(), cx) {
-            return self.ask_to_save(cx);
-        }
-        let root = project.root.clone();
-        let text = document.new.text.as_str();
-        // Keep Windows line endings, but only show plain ones.
-        let windows = text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count();
-        let shown = if windows { text.replace("\r\n", "\n") } else { text.to_string() };
+        let (root, path, disk) = (project.root.clone(), document.path.clone(), document.new.text.to_string());
         let line = self
             .code
             .read(cx)
             .place()
             .and_then(|(row, _)| document.rows[row..].iter().find_map(|row| row.new));
-        let editor = cx.new(|cx| Editor::file(&shown, window, cx));
+        let editor = cx.new(|cx| Editor::file(&plain(&disk), window, cx));
         editor.update(cx, |editor, cx| editor.go_to_line(line.unwrap_or(0), cx));
         cx.subscribe(&editor, |this, _, event, cx| match event {
-            EditorEvent::Save => this.save_edit(cx),
-            EditorEvent::Escape if this.keeps_edit(&this.roots(), cx) => this.ask_to_save(cx),
-            EditorEvent::Escape => this.cancel_edit(cx),
+            EditorEvent::Changed => this.save_soon(cx),
+            EditorEvent::Save => drop(this.save_edit(cx)),
+            EditorEvent::Escape => this.finish_edit(cx),
             _ => {}
         })
         .detach();
         window.focus(&editor.focus_handle(cx), cx);
-        self.editing =
-            Some(super::Editing { root, document: document.clone(), before: shown, windows, editor });
+        self.editing = Some(super::Editing { root, path, first: disk.clone(), disk, editor, pause: None });
         self.follow = false;
-        cx.notify();
-    }
-
-    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
-        self.editing = None;
         cx.notify();
     }
 
@@ -881,40 +890,91 @@ impl Khana {
     pub fn editing_here(&self) -> Option<&super::Editing> {
         let project = self.current().filter(|project| project.pull.is_none())?;
         let file = project.shown.file.as_ref()?;
-        self.editing.as_ref().filter(|it| it.root == project.root && it.document.path == *file)
+        self.editing.as_ref().filter(|it| it.root == project.root && it.path == *file)
     }
 
-    /// Whether one of these projects has an edit that is not saved yet.
-    pub fn keeps_edit(&self, roots: &[PathBuf], cx: &Context<Self>) -> bool {
-        let edit = self.editing.as_ref().filter(|it| roots.contains(&it.root));
-        edit.is_some_and(|it| it.editor.read(cx).text() != it.before)
+    fn save_soon(&mut self, cx: &mut Context<Self>) {
+        let Some(editing) = &mut self.editing else { return };
+        editing.pause = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PAUSE).await;
+            this.update(cx, |this, cx| this.save_edit(cx)).ok();
+        }));
+        cx.notify();
     }
 
-    pub fn ask_to_save(&mut self, cx: &mut Context<Self>) {
-        let Some(editing) = &self.editing else { return };
-        let name = super::side::file_name(&editing.document.path);
-        self.fail(format!("Save or cancel your edit of {name} first."), cx);
-    }
-
-    pub fn save_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(editing) = &self.editing else { return };
-        let text = editing.editor.read(cx).text().to_string();
-        let text = if editing.windows { text.replace('\n', "\r\n") } else { text };
-        let (document, root) = (editing.document.clone(), editing.root.clone());
-        let Some(project) = self.projects.get_mut(&root) else { return };
-        let Some(engine) = project.engine.clone() else { return };
-        project.own.insert(document.path.clone(), Instant::now());
-        let saved = engine.save(&document.path, document.sides.disk.as_deref().unwrap_or_default(), &text);
-        if let Err(error) = saved {
-            return self.fail(format!("{error:#}"), cx);
+    /// Writes the edit to disk, so that it is in the changes. Says whether nothing is left to save.
+    pub fn save_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.editing.as_ref().map(|editing| editing.text(cx)) else { return true };
+        let saved = self.put(text, cx);
+        if let Err(error) = &saved {
+            let what = "Your edit is not saved. Copy what you need of it, then press Cancel.";
+            self.fail(format!("{error:#} {what}"), cx);
         }
-        project.authors.remove(&document.path);
+        saved.is_ok()
+    }
+
+    /// Makes `text` the text of the edited file.
+    fn put(&mut self, text: String, cx: &mut Context<Self>) -> Result<()> {
+        let Some(editing) = &mut self.editing else { return Ok(()) };
+        editing.pause = None;
+        if text == editing.disk {
+            return Ok(());
+        }
+        let (path, root) = (editing.path.clone(), editing.root.clone());
+        let Some(project) = self.projects.get_mut(&root) else { return Ok(()) };
+        let Some(engine) = project.engine.clone() else { return Ok(()) };
+        project.own.insert(path.clone(), Instant::now());
+        engine.save(&path, editing.disk.as_bytes(), &text)?;
+        editing.disk = text;
+        project.authors.remove(&path);
         project.last = None;
-        self.set_viewed(&document.path, false, cx);
-        self.editing = None;
+        if project.viewed(&path) == Viewed::Yes {
+            self.set_viewed(&path, false, cx);
+        }
+        // This also drops a look at the text from before.
         self.load(&root, None, cx);
         self.scan(&root, cx);
         cx.notify();
+        Ok(())
+    }
+
+    /// Saves the edit on screen and goes back to reading. An edit that cannot be saved stays.
+    pub fn finish_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(line) = self.editing_here().map(|editing| editing.editor.read(cx).line()) else { return };
+        if self.save_edit(cx) {
+            self.editing = None;
+            self.code.update(cx, |code, cx| code.go(Want::Line(line), cx));
+            cx.notify();
+        }
+    }
+
+    /// Ends the edit and puts back what was on disk before it.
+    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(editing) = self.editing_here() else { return };
+        let (first, waits) = (editing.first.clone(), editing.waits(cx));
+        match self.put(first, cx) {
+            // The user knows already that somebody else has written this file.
+            _ if waits => self.notice = None,
+            Err(error) => self.fail(format!("{error:#}"), cx),
+            Ok(()) => {}
+        }
+        self.editing = None;
+        cx.notify();
+    }
+
+    /// Takes what somebody else has written into the editor, unless the user has written too.
+    fn renew_edit(&mut self, root: &Path, document: &Document, cx: &mut Context<Self>) {
+        let edit = self.editing.as_mut().filter(|it| it.root == root && it.path == document.path);
+        let Some(editing) = edit.filter(|it| it.text(cx) == it.disk) else { return };
+        if !document.can_edit() {
+            self.editing = None;
+            return;
+        }
+        let disk = document.new.text.to_string();
+        if disk != editing.disk {
+            editing.editor.update(cx, |editor, cx| editor.renew(&plain(&disk), cx));
+            editing.disk = disk;
+        }
     }
 
     /// Runs every moment: who is working where, and who has stopped.
@@ -940,6 +1000,29 @@ impl Khana {
             }
         }
         cx.notify();
+    }
+}
+
+/// Whether a text ends its lines the Windows way.
+fn windows(text: &str) -> bool {
+    text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count()
+}
+
+/// The text as the editor shows it.
+fn plain(text: &str) -> String {
+    if windows(text) { text.replace("\r\n", "\n") } else { text.into() }
+}
+
+impl super::Editing {
+    /// What belongs on disk. It keeps Windows line ends.
+    fn text(&self, cx: &gpui::App) -> String {
+        let text = self.editor.read(cx).text();
+        if windows(&self.disk) { text.replace('\n', "\r\n") } else { text.into() }
+    }
+
+    /// Whether the last words are not on disk yet.
+    pub fn waits(&self, cx: &gpui::App) -> bool {
+        self.text(cx) != self.disk
     }
 }
 
