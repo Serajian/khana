@@ -33,6 +33,12 @@ tar -xzf khana-*.tar.gz --strip-components=1 -C ~/.local
 
 خوانا با کارت گرافیک نقاشی می‌کند و درایور Vulkan یا OpenGL می‌خواهد. سیستم‌های دسکتاپ معمولاً آن را دارند.
 
+اگر پنجره سیاه ماند، به احتمال زیاد مشکل از درایور Vulkan است. با این دستور خوانا به‌جای آن از OpenGL استفاده می‌کند:
+
+```sh
+VK_ICD_FILENAMES=/none ./Khana-*.AppImage
+```
+
 ### ساختن از روی کد {#build-it-yourself}
 
 به [Rust](https://rustup.rs) و git نیاز دارید. روی مک ابزار خط فرمان Xcode هم لازم است و روی دبیان و اوبونتو بسته‌هایی که `packaging/linux-packages.sh` نصب می‌کند.

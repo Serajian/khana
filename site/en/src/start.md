@@ -33,6 +33,12 @@ tar -xzf khana-*.tar.gz --strip-components=1 -C ~/.local
 
 Khana draws with the graphics card and needs a Vulkan or OpenGL driver, which desktop systems already have.
 
+If the window stays black, the Vulkan driver is the likely cause. This makes Khana use OpenGL instead:
+
+```sh
+VK_ICD_FILENAMES=/none ./Khana-*.AppImage
+```
+
 ### Build it yourself
 
 You need [Rust](https://rustup.rs) and git. On a Mac you also need the Xcode command line tools, on Debian or Ubuntu the packages that `packaging/linux-packages.sh` installs.
