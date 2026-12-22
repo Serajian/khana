@@ -12,6 +12,7 @@ pub mod pulls;
 pub mod review;
 pub mod search;
 pub mod shell;
+pub mod sql;
 pub mod store;
 pub mod syntax;
 pub mod tree;

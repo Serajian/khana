@@ -1,0 +1,66 @@
+# A pushed tag like v0.1.0 builds the apps and puts them into a draft release.
+# Started by hand it only builds them.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          # The oldest system, so that the app also starts on older ones.
+          - { os: ubuntu-22.04, tool: x86_64 }
+          - { os: ubuntu-22.04-arm, tool: aarch64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag is the version
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - if: runner.os == 'macOS'
+        run: |
+          rustup target add ${{ matrix.target }}
+          packaging/macos.sh ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          packaging/linux-packages.sh
+          sudo apt-get install -qy --no-install-recommends desktop-file-utils file
+          curl -fsSL -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.tool }}.AppImage
+          sudo install /tmp/appimagetool /usr/local/bin/appimagetool
+          packaging/linux.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target || matrix.tool }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.AppImage
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --generate-notes

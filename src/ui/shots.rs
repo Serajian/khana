@@ -155,6 +155,10 @@ impl Studio {
     }
 }
 
+fn load(megabytes: u64, cpu: f32) -> Load {
+    Load { memory: megabytes << 20, cpu }
+}
+
 /// Puts two pull requests on a server that is only a folder.
 fn pull_requests(root: &Path, data: &Path) {
     git(root, &["update-ref", "refs/pull/42/head", "idle-sessions"]);
@@ -239,7 +243,10 @@ fn shots() {
         khana.toast = Some(app);
         khana.pick("internal/auth/limits.go", None, cx);
         khana.pick("internal/auth/session.go", Some(Want::Hunk(0)), cx);
+        khana.sample.app = load(94, 1.1);
+        khana.choose_server(cx);
     });
+    studio.wait("gopls", |khana, _| khana.helper.as_ref().is_some_and(|it| !it.problems.is_empty()));
     studio.shot("main");
 
     studio.act(|khana, _, cx| {
@@ -299,10 +306,8 @@ fn shots() {
     studio.act(|khana, window, cx| {
         khana.show_side(Some(Side::Structure), cx);
         khana.show_bottom(Some(Bottom::Problems), window, cx);
-        khana.choose_server(cx);
         khana.code.update(cx, |code, cx| code.go(Want::Hunk(4), cx));
     });
-    studio.wait("gopls", |khana, _| khana.helper.as_ref().is_some_and(|it| !it.problems.is_empty()));
     studio.shot("problems");
     studio.act(|khana, window, cx| {
         khana.show_bottom(None, window, cx);
@@ -329,7 +334,6 @@ fn shots() {
         khana.show_bottom(Some(Bottom::Terminal), window, cx);
         khana.show_bottom(None, window, cx);
         khana.go_project(&server, cx);
-        let load = |megabytes: u64, cpu: f32| Load { memory: megabytes << 20, cpu };
         let group = |megabytes, cpu, runs: Option<&str>| Group {
             load: load(megabytes, cpu),
             runs: runs.map(String::from),
@@ -337,7 +341,6 @@ fn shots() {
         let pid = |root| khana.projects[root].terminal.as_ref().unwrap().read(cx).session.pid;
         let gopls = khana.helper.as_ref().unwrap().client.as_ref().unwrap().pid();
         let (app, server) = (pid(&app), pid(&server));
-        khana.sample.app = load(94, 1.1);
         khana.sample.groups.insert(app, group(412, 3.6, Some("npm run dev")));
         khana.sample.groups.insert(gopls, group(318, 1.8, None));
         khana.sample.groups.insert(server, group(6, 0., None));

@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator};
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
+use super::sql;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Lang {
     Bash,
@@ -100,8 +102,9 @@ impl Lang {
         })
     }
 
-    fn grammar(self) -> Language {
-        match self {
+    /// SQL has none, see [`sql`].
+    fn grammar(self) -> Option<Language> {
+        let grammar = match self {
             Lang::Bash => tree_sitter_bash::LANGUAGE,
             Lang::Css => tree_sitter_css::LANGUAGE,
             Lang::Go => tree_sitter_go::LANGUAGE,
@@ -114,13 +117,13 @@ impl Lang {
             Lang::Proto => tree_sitter_proto::LANGUAGE,
             Lang::Python => tree_sitter_python::LANGUAGE,
             Lang::Rust => tree_sitter_rust::LANGUAGE,
-            Lang::Sql => tree_sitter_sequel::LANGUAGE,
+            Lang::Sql => return None,
             Lang::Toml => tree_sitter_toml_ng::LANGUAGE,
             Lang::Tsx => tree_sitter_typescript::LANGUAGE_TSX,
             Lang::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
             Lang::Yaml => tree_sitter_yaml::LANGUAGE,
-        }
-        .into()
+        };
+        Some(grammar.into())
     }
 
     /// The highlight and injection queries. When two patterns match the same
@@ -159,7 +162,7 @@ impl Lang {
             Lang::Proto => (tree_sitter_proto::HIGHLIGHTS_QUERY.replace("@spell", ""), ""),
             Lang::Python => (tree_sitter_python::HIGHLIGHTS_QUERY.into(), ""),
             Lang::Rust => (tree_sitter_rust::HIGHLIGHTS_QUERY.into(), ""),
-            Lang::Sql => (tree_sitter_sequel::HIGHLIGHTS_QUERY.replace("@spell", ""), ""),
+            Lang::Sql => (String::new(), ""),
             Lang::Toml => (tree_sitter_toml_ng::HIGHLIGHTS_QUERY.into(), ""),
             Lang::Tsx => (format!("{js}\n{jsx}\n{ts}"), ""),
             Lang::TypeScript => (format!("{js}\n{ts}"), ""),
@@ -238,14 +241,7 @@ impl Lang {
                  (const_item name: (identifier) @v)
                  (static_item name: (identifier) @v)"
             }
-            Lang::Sql => {
-                "(create_table (object_reference) @t)
-                 (create_view (object_reference) @t)
-                 (create_materialized_view (object_reference) @t)
-                 (create_function (object_reference) @f)
-                 (create_index column: (identifier) @v)"
-            }
-            Lang::Html | Lang::Json | Lang::Toml | Lang::Yaml => "",
+            Lang::Html | Lang::Json | Lang::Sql | Lang::Toml | Lang::Yaml => "",
         }
     }
 }
@@ -333,13 +329,15 @@ fn configure(
 
 /// Queries take a while to compile, so every language is prepared once, when
 /// the first file needs it.
-fn config(lang: Lang) -> &'static HighlightConfiguration {
-    static CONFIGS: [OnceLock<HighlightConfiguration>; 17] = [const { OnceLock::new() }; 17];
-    CONFIGS[lang as usize].get_or_init(|| {
+fn config(lang: Lang) -> Option<&'static HighlightConfiguration> {
+    static CONFIGS: [OnceLock<Option<HighlightConfiguration>>; 17] = [const { OnceLock::new() }; 17];
+    let config = CONFIGS[lang as usize].get_or_init(|| {
+        let grammar = lang.grammar()?;
         let (highlights, injections) = lang.queries();
         let keys = matches!(lang, Lang::Css | Lang::Hcl | Lang::Json | Lang::Toml | Lang::Yaml);
-        configure(lang.grammar(), &format!("{lang:?}"), &highlights, &injections, keys)
-    })
+        Some(configure(grammar, &format!("{lang:?}"), &highlights, &injections, keys))
+    });
+    config.as_ref()
 }
 
 fn markdown_inline() -> &'static HighlightConfiguration {
@@ -351,10 +349,12 @@ fn markdown_inline() -> &'static HighlightConfiguration {
 }
 
 pub fn highlight(lang: Lang, text: &str) -> Vec<Span> {
+    let Some(own) = config(lang) else { return sql::highlight(text) };
     let mut highlighter = Highlighter::new();
-    let events = highlighter.highlight(config(lang), text.as_bytes(), None, None, |name| match name {
+    let events = highlighter.highlight(own, text.as_bytes(), None, None, |name| match name {
         "markdown_inline" => Some(markdown_inline()),
-        name => Lang::named(name).map(config),
+        // shortcut: SQL inside a Markdown file stays plain, colour it here when that is missed.
+        name => Lang::named(name).and_then(config),
     });
     let Ok(events) = events else { return Vec::new() };
     let mut spans: Vec<Span> = Vec::new();
@@ -379,13 +379,14 @@ pub fn highlight(lang: Lang, text: &str) -> Vec<Span> {
 }
 
 pub fn symbols(lang: Lang, text: &str) -> Vec<Symbol> {
+    let Some(grammar) = lang.grammar() else { return sql::symbols(text) };
     static OUTLINES: [OnceLock<Query>; 17] = [const { OnceLock::new() }; 17];
     let query = OUTLINES[lang as usize].get_or_init(|| {
-        Query::new(&lang.grammar(), lang.outline())
+        Query::new(&grammar, lang.outline())
             .unwrap_or_else(|error| panic!("the outline of {lang:?} is broken: {error}"))
     });
     let mut parser = Parser::new();
-    if query.pattern_count() == 0 || parser.set_language(&lang.grammar()).is_err() {
+    if query.pattern_count() == 0 || parser.set_language(&grammar).is_err() {
         return Vec::new();
     }
     let Some(tree) = parser.parse(text, None) else { return Vec::new() };

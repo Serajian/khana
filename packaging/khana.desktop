@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Khana
+GenericName=Code Review
+Comment=Read and review the code that coding agents write
+Exec=khana %F
+Icon=khana
+StartupWMClass=khana
+Categories=Development;
+Keywords=diff;git;review;agent;
+Terminal=false
