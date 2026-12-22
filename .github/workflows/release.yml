@@ -29,6 +29,7 @@ jobs:
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - if: runner.os == 'macOS'
         run: |
+          pipx install dmgbuild==2.0.0
           rustup target add x86_64-apple-darwin
           packaging/macos.sh aarch64-apple-darwin
           packaging/macos.sh x86_64-apple-darwin
@@ -45,6 +46,7 @@ jobs:
         with:
           name: ${{ matrix.tool }}
           path: |
+            dist/*.dmg
             dist/*.zip
             dist/*.tar.gz
             dist/*.AppImage

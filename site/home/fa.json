@@ -43,7 +43,7 @@
   "get-title": "دانلود خوانا",
   "get-version": "نسخه‌ی {{version}}، رایگان. وقتی نسخه‌ی تازه‌ای بیاید، خوانا خبر می‌دهد و با اجازه‌ی شما نصبش می‌کند.",
   "get-mac": "مک", "get-silicon": "Apple silicon (M1 به بعد)",
-  "get-mac-first": "فایل را باز کنید، Khana را به Applications ببرید و اجرایش کنید. macOS بار اول جلویش را می‌گیرد، چون امضای اپل ندارد. در <strong dir=\"ltr\">System Settings → Privacy &amp; Security → Open Anyway</strong> اجازه بدهید. macOS 12 یا تازه‌تر لازم است.",
+  "get-mac-first": "فایل را باز کنید، Khana را روی Applications بکشید و از همان‌جا اجرایش کنید. macOS بار اول جلویش را می‌گیرد، چون امضای اپل ندارد. <strong>Done</strong> را بزنید و بعد در <strong dir=\"ltr\">System Settings → Privacy &amp; Security → Open Anyway</strong> اجازه بدهید. macOS 12 یا تازه‌تر لازم است.",
   "get-linux": "لینوکس",
   "get-linux-first": "AppImage بدون نصب اجرا می‌شود. با <code dir=\"ltr\">chmod +x Khana-*.AppImage</code> اجازه‌ی اجرا بدهید و بازش کنید. یا فایل فشرده را بگیرید که گزینه‌ی منو هم دارد:", "get-comma": "،",
   "get-how": "روش نصب", "get-all": "همه‌ی نسخه‌ها و checksum‌ها",

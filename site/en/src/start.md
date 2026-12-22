@@ -10,8 +10,8 @@ Download the file for your system from [the website](../index.html#get). Older v
 
 ### macOS
 
-1. Unpack `Khana-…-macos-….zip` and move **Khana** to Applications. `aarch64` is for Apple silicon, `x86_64` for Intel.
-2. Open it once. macOS refuses, because the app is not signed by a registered Apple developer.
+1. Open `Khana-…-macos-….dmg` and drag **Khana** to Applications. `aarch64` is for Apple silicon, `x86_64` for Intel.
+2. Open it once from Applications. macOS says **“Khana” Not Opened**, because the app is not signed by a registered Apple developer. Press **Done**, not **Move to Trash**.
 3. Open **System Settings → Privacy & Security**, scroll down and press **Open Anyway**.
 
 You do this only for a file from the browser. An [update](#updates) from inside Khana opens without it.
