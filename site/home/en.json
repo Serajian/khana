@@ -8,7 +8,7 @@
   "headline": "Easy to read. Light to run.",
   "lead": "Khana is a desktop app for reading code and text, yours or what an agent has just written. Open a folder and start reading. Your computer’s memory and processor stay free for your work.",
   "get": "Download Khana", "read-guide": "Read the guide",
-  "systems": "For macOS and Linux. Free and open source.",
+  "systems": "Version {{version}} for macOS and Linux. Free and open source.",
   "demo-label": "Try it: a review with three changes",
   "demo": {
     "place": "Change {at} of {of}", "none": "All reviewed",
@@ -48,7 +48,8 @@
   "leave-3-text": "No account and no statistics. Once a day it asks GitHub for the newest version, and you can switch that off.",
   "leave-more": "Everything Khana touches, on one page",
   "get-title": "Download Khana",
-  "get-version": "Version {{version}}, free. When there is a newer one, Khana tells you and installs it when you say so.",
+  "get-version": "Version {{version}}",
+  "get-about": "Free. When there is a newer version, Khana tells you and installs it when you say so.",
   "get-mac": "Mac", "get-silicon": "Apple silicon (M1 or later)",
   "get-mac-first": "Open the file, drag Khana to Applications and start it there. Needs macOS 12 or later.",
   "stopped-title": "macOS says “Khana” Not Opened?",

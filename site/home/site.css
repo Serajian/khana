@@ -34,7 +34,7 @@ h2 { font-size: clamp(1.7rem, 3vw, 2.4rem); line-height: 1.12; letter-spacing: -
 .button:hover { background: var(--sel); }
 .button.first { border-color: transparent; background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .button.first:hover { filter: brightness(1.08); }
-.small { margin-top: 18px; color: var(--muted); font-size: 14px; }
+.small, .hero .small { margin-top: 18px; color: var(--muted); font-size: 14px; }
 
 /* What Khana is for, before anything else it can do. */
 .goals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 44px; padding-block: 44px 76px; border-top: 1px solid var(--border); }
@@ -89,6 +89,7 @@ h2 { font-size: clamp(1.7rem, 3vw, 2.4rem); line-height: 1.12; letter-spacing: -
 .get { padding-block: 92px; }
 .systems { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px 56px; margin-block: 38px 34px; }
 .systems h3 { color: var(--strong); font-size: 1.2rem; font-weight: 600; }
+.systems h3 small { margin-inline-start: 6px; color: var(--muted); font-size: 13px; font-weight: 400; }
 .systems .actions { margin-block: 14px 18px; }
 .systems .or { margin-top: 18px; }
 /* Where most people are stuck the first time, so it must be seen before it is needed. */

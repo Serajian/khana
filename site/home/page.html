@@ -122,10 +122,10 @@
 
 <section class="wrap get" id="get">
   <h2>{{get-title}}</h2>
-  <p>{{get-version}}</p>
+  <p>{{get-about}}</p>
   <div class="systems">
     <div>
-      <h3>{{get-mac}}</h3>
+      <h3>{{get-mac}} <small>{{get-version}}</small></h3>
       <div class="actions">
         <a class="button first" href="https://github.com/Serajian/khana/releases/download/v{{version}}/Khana-{{version}}-macos-aarch64.dmg">{{get-silicon}}</a>
         <a class="button" href="https://github.com/Serajian/khana/releases/download/v{{version}}/Khana-{{version}}-macos-x86_64.dmg">Intel</a>
@@ -144,7 +144,7 @@
       <pre><code>brew install --cask serajian/tap/khana</code></pre>
     </div>
     <div>
-      <h3>{{get-linux}}</h3>
+      <h3>{{get-linux}} <small>{{get-version}}</small></h3>
       <div class="actions">
         <a class="button first" href="https://github.com/Serajian/khana/releases/download/v{{version}}/Khana-{{version}}-x86_64.AppImage">x86_64</a>
         <a class="button" href="https://github.com/Serajian/khana/releases/download/v{{version}}/Khana-{{version}}-aarch64.AppImage">ARM64</a>
