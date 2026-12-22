@@ -1,0 +1,50 @@
+# Builds the website and the guide. A pull request only builds, main also publishes.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "site/**"
+      - "docs/images/**"
+      - "docs/design/prototype/**"
+      - "assets/logo/**"
+      - "src/theme.rs"
+      - ".github/workflows/pages.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install mdBook
+        run: |
+          curl -fsSL https://github.com/rust-lang/mdBook/releases/download/v0.5.4/mdbook-v0.5.4-x86_64-unknown-linux-gnu.tar.gz | sudo tar -xz -C /usr/local/bin
+      - run: site/build.sh
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/book
+
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v5

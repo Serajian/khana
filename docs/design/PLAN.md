@@ -42,10 +42,9 @@
 | `src/core/review.rs` | Accept, reject, restore, viewed marks |
 | `src/core/syntax.rs` | Language of a file, colour spans, outline |
 | `src/core/watch.rs` | Live file events without ignored folders |
-| `src/core/agents.rs` | Known agents, working and finished states |
+| `src/core/processes.rs` | Known agents, working and finished states, memory and CPU for each project |
 | `src/core/lsp.rs` | Language server client: diagnostics and definitions |
 | `src/core/pulls.rs` | Pull requests through `gh`, `glab` or a token |
-| `src/core/usage.rs` | Memory and CPU for each project |
 | `src/core/store.rs` | Settings and session on disk |
 | `src/theme.rs`, `src/keymap.rs`, `src/icons.rs` | The eight themes, the shortcut sets, the icons |
 | `src/ui/*.rs` | Window, tabs, panels, code view, palette, editor, terminal |
@@ -59,8 +58,8 @@ Each task ends with its tests passing, a commit and a push.
 - [x] **3. Moving around.** Palette, both keymaps and the custom one, groups with drag and drop, Follow, notifications, small edits, bookmarks, session restore.
 - [x] **4. Tools.** Terminal, language servers with an install offer, Problems, Structure, go to definition.
 - [x] **5. Around the code.** Git panel, Pulls panel, resource usage.
-- [ ] **6. Shipping.** Measured memory and size, macOS app, Linux AppImage, CI and release workflows.
-- [ ] **7. Documentation.** English and Persian README, contributing guide, documentation site.
+- [x] **6. Shipping.** Measured memory and size, macOS app, Linux AppImage, CI and release workflows.
+- [x] **7. Documentation.** English and Persian README, contributing guide, documentation site.
 
 ## Review focus
 

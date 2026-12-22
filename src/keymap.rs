@@ -244,4 +244,21 @@ mod tests {
             assert_eq!(keys.len(), count, "column {column}");
         }
     }
+
+    #[test]
+    fn the_guide_lists_every_shortcut() {
+        let guides =
+            [include_str!("../site/en/src/shortcuts.md"), include_str!("../site/fa/src/shortcuts.md")];
+        for (_, name, keys) in COMMANDS {
+            let cells = [0, 1, 2, 3].map(|column| match text(keys[column], column % 2 == 0) {
+                key if key.is_empty() => "–".to_string(),
+                key if key.contains('`') => format!("`` {key} ``"),
+                key => format!("`{key}`"),
+            });
+            let row = format!("| {name} | {} |", cells.join(" | "));
+            for guide in guides {
+                assert!(guide.contains(&row), "missing in the guide: {row}");
+            }
+        }
+    }
 }

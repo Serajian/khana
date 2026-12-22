@@ -1,5 +1,60 @@
-<p align="center"><img src="assets/logo/icon.svg" width="96" alt="Khana logo"></p>
-<h1 align="center">Khana</h1>
-<p align="center">A light desktop app for reading and reviewing the code that coding agents write.</p>
+<p align="center">
+  <a href="https://serajian.github.io/khana/"><img src="assets/logo/hero.svg" width="100%" alt="Khana. Read every change before you keep it. For macOS and Linux."></a>
+</p>
 
-> Khana is being built. It is not ready to use yet. See the [plan](docs/design/PLAN.md).
+<p align="center">
+  <a href="https://serajian.github.io/khana/">Website</a> ·
+  <a href="https://serajian.github.io/khana/guide/">Guide</a> ·
+  <a href="#install">Install</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a> ·
+  <a href="README.fa.md">فارسی</a>
+</p>
+
+Khana is a light desktop app for reading and reviewing the code that Claude Code, Codex and other agents write. The agent works in its own terminal. Khana watches the project folder, shows every edit as it lands, and lets you keep it or put the old code back.
+
+![A Go file in Khana. Changed lines are marked, and every change can be accepted or rejected.](docs/images/main.webp)
+
+## What it does
+
+- **Shows changes three ways.** In one column, side by side, or as plain code, with the changed words marked inside the line. <kbd>F7</kbd> goes to the next change, also into the next file.
+- **Accept or reject each change.** Restore brings back what you decided. A commit takes everything you did not reject.
+- **Follows the agents.** Each file opens as it is edited, and you get a message when an agent in another project is done.
+- **Keeps many projects in one window,** as tabs you can put into groups.
+- **Reads pull requests** from GitHub and GitLab without touching your branch.
+- **Finds** files, symbols, text and commands with one key, using JetBrains or VS Code shortcuts.
+- **Has the rest at hand:** a terminal for each project, error marks and go to definition from language servers, the Git history, and eight themes.
+
+| Side by side | Pull requests |
+|---|---|
+| ![The old code on the left, the new code on the right](docs/images/side-by-side.webp) | ![A pull request open for reading](docs/images/pulls.webp) |
+| **Memory and CPU of every project** | **Paper, one of the eight themes** |
+| ![What each project, terminal and language server uses](docs/images/resource-usage.webp) | ![The same window in a light theme](docs/images/theme-paper.webp) |
+
+## What it leaves alone
+
+Khana writes to your repository only when you reject, restore, edit or commit. It compares in a folder of its own, so your index stays as you staged it. Before each write it checks that the file is still the one you saw. It has no account, sends no statistics and does not look for updates. The guide lists [everything it touches](https://serajian.github.io/khana/guide/safety.html).
+
+## Install
+
+Download the app from the [releases page](https://github.com/Serajian/khana/releases). There are builds for Macs with Apple silicon and Intel, and for Linux as AppImage and `tar.gz`.
+
+> [!NOTE]
+> The apps are not signed. On a Mac, open Khana once, then allow it in **System Settings → Privacy & Security → Open Anyway**.
+
+If there is no release yet, or you like to build it yourself, you need git, [Rust](https://rustup.rs) and, on a Mac, the Xcode command line tools. On Debian and Ubuntu run `packaging/linux-packages.sh` first.
+
+```sh
+git clone https://github.com/Serajian/khana
+cd khana
+cargo run --release
+```
+
+The app is about 22 MB. On a Mac with ten small test projects open it took about 80 MB of memory at rest and 171 MB at its peak, without the language server.
+
+## Contribute
+
+Khana is one Rust program. `src/core` knows git, diffs and files, and `src/ui` draws the window with [gpui](https://crates.io/crates/gpui). A new theme, a new agent or a better sentence in the guide is a good first change. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to start, and [how the code is built](https://serajian.github.io/khana/guide/code.html) shows where things are.
+
+## License
+
+[MIT](LICENSE). The fonts Inter, JetBrains Mono, Archivo Black and Vazirmatn have the SIL Open Font License.

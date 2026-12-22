@@ -1,0 +1,18 @@
+[book]
+title = "راهنمای خوانا"
+description = "خواندن، پذیرفتن و رد کردن تغییرهای ایجنت‌ها در خوانا، و کار روی خود خوانا."
+language = "fa"
+text-direction = "rtl"
+
+[output.html]
+theme = "../theme"
+default-theme = "navy"
+preferred-dark-theme = "navy"
+additional-css = ["khana.css"]
+additional-js = ["khana.js"]
+no-section-label = true
+git-repository-url = "https://github.com/Serajian/khana"
+edit-url-template = "https://github.com/Serajian/khana/edit/main/site/fa/{path}"
+
+[output.html.print]
+enable = false

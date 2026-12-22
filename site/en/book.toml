@@ -1,0 +1,17 @@
+[book]
+title = "Khana guide"
+description = "How to read, accept and reject the changes of coding agents in Khana, and how to work on Khana itself."
+language = "en"
+
+[output.html]
+theme = "../theme"
+default-theme = "navy"
+preferred-dark-theme = "navy"
+additional-css = ["khana.css"]
+additional-js = ["khana.js"]
+no-section-label = true
+git-repository-url = "https://github.com/Serajian/khana"
+edit-url-template = "https://github.com/Serajian/khana/edit/main/site/en/{path}"
+
+[output.html.print]
+enable = false

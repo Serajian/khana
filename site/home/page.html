@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="{{lang}}" dir="{{dir}}" data-theme="Khana">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<meta name="description" content="{{about}}">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{about}}">
+<meta property="og:image" content="https://serajian.github.io/khana/assets/card.png">
+<meta name="theme-color" content="#14110D">
+<link rel="icon" href="{{root}}assets/logo.svg" type="image/svg+xml">
+<link rel="alternate" hreflang="{{other-lang}}" href="{{other-page}}">
+<link rel="stylesheet" href="{{root}}assets/fonts/fonts.css">
+<link rel="stylesheet" href="{{root}}assets/themes.css">
+<link rel="stylesheet" href="{{root}}assets/site.css">
+<script>try { document.documentElement.dataset.theme = localStorage.getItem("khana-theme") ?? "Khana"; } catch {}</script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <filter id="cut" x="-2%" y="-5%" width="104%" height="110%">
+    <feTurbulence type="fractalNoise" baseFrequency=".045" numOctaves="3" seed="4" result="edge"/>
+    <feDisplacementMap in="SourceGraphic" in2="edge" scale="4" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+</svg>
+
+<div class="top"><div class="wrap">
+  <a class="brand" href="./"><img src="{{root}}assets/logo.svg" alt="">{{name}}</a>
+  <nav>
+    <a href="{{root}}{{guide}}">{{nav-guide}}</a>
+    <a class="extra" href="{{root}}prototype.html">{{nav-prototype}}</a>
+    <a href="https://github.com/Serajian/khana">GitHub</a>
+    <a href="{{other-page}}" lang="{{other-lang}}" hreflang="{{other-lang}}">{{other-name}}</a>
+  </nav>
+</div></div>
+
+<main>
+<section class="wrap hero">
+  <div>
+    <h1>{{headline}}</h1>
+    <p>{{lead}}</p>
+    <div class="actions">
+      <a class="button first" href="#get">{{get}}</a>
+      <a class="button" href="{{root}}{{guide}}">{{read-guide}}</a>
+    </div>
+    <p class="small">{{systems}}</p>
+  </div>
+  <div class="review" role="group" aria-label="{{demo-label}}">
+    <script type="application/json">{{demo}}</script>
+    <header>
+      <b>session.go</b>
+      <span data-do="place" aria-live="polite"></span>
+      <button data-do="previous" aria-label="Previous change" title="Shift F7">↑</button>
+      <button data-do="next" aria-label="Next change" title="F7">↓</button>
+      <button data-do="no" class="no">Reject</button>
+      <button data-do="yes" class="yes">Accept</button>
+    </header>
+    <ol>
+      <li><i></i><code><span class="k">func</span> <span class="f">Validate</span>(s *<span class="t">Session</span>) <span class="t">error</span> {</code></li>
+      <li><i></i><code>    <span class="k">if</span> s == <span class="k">nil</span> {</code></li>
+      <li data-change="1" data-kind="del"><i></i><code>        <span class="k">return</span> <span class="k">nil</span></code></li>
+      <li data-change="1" data-kind="add"><i></i><code>        <span class="k">return</span> <mark>errors.<span class="f">New</span>(<span class="s">"nil session"</span>)</mark></code></li>
+      <li><i></i><code>    }</code></li>
+      <li data-change="2" data-kind="del"><i></i><code>    <span class="k">if</span> <mark>s.Expires.<span class="f">Before</span>(</mark>time.<span class="f">Now</span>()) {</code></li>
+      <li data-change="2" data-kind="add"><i></i><code>    <span class="k">if</span> time.<span class="f">Now</span>()<mark>.<span class="f">After</span>(s.Expires</mark>) {</code></li>
+      <li><i></i><code>        <span class="k">return</span> ErrExpired</code></li>
+      <li><i></i><code>    }</code></li>
+      <li data-change="3" data-kind="add"><i></i><code>    log.<span class="f">Printf</span>(<span class="s">"valid, token %s"</span>, s.Token)</code></li>
+      <li><i></i><code>    <span class="k">return</span> <span class="k">nil</span></code></li>
+      <li><i></i><code>}</code></li>
+    </ol>
+    <footer dir="{{dir}}"><span aria-live="polite"></span><button>Restore</button></footer>
+  </div>
+</section>
+
+<section class="themes"><div class="wrap">
+  <h2>{{themes-title}}</h2>
+  <p>{{themes-text}}</p>
+  <div class="swatches" dir="ltr">
+    <button data-theme="Khana"><i></i>Khana</button><button data-theme="Dusk"><i></i>Dusk</button>
+    <button data-theme="Dark"><i></i>Dark</button><button data-theme="Midnight"><i></i>Midnight</button>
+    <button data-theme="Nord"><i></i>Nord</button><button data-theme="Paper"><i></i>Paper</button>
+    <button data-theme="Sage"><i></i>Sage</button><button data-theme="Light"><i></i>Light</button>
+  </div>
+  <img class="shot" id="theme-shot" src="{{root}}assets/images/theme-khana.webp" width="2000" height="1250" alt="Khana: {{themes-alt}}">
+</div></section>
+
+<section class="wrap parts">
+  <article class="part">
+    <div><h2>{{live-title}}</h2><p>{{live-text}}</p></div>
+    <div class="crop" style="--zoom:215%;--x:-115%;--y:0"><img loading="lazy" src="{{root}}assets/images/notifications.webp" alt="{{live-alt}}"></div>
+  </article>
+  <article class="part">
+    <div><h2>{{split-title}}</h2><p>{{split-text}}</p></div>
+    <div class="crop" style="--zoom:138%;--x:-34%;--y:-8%"><img loading="lazy" src="{{root}}assets/images/side-by-side.webp" alt="{{split-alt}}"></div>
+  </article>
+  <article class="part">
+    <div><h2>{{pulls-title}}</h2><p>{{pulls-text}}</p></div>
+    <div class="crop" style="--zoom:170%;--x:0;--y:-6%"><img loading="lazy" src="{{root}}assets/images/pulls.webp" alt="{{pulls-alt}}"></div>
+  </article>
+  <article class="part">
+    <div><h2>{{light-title}}</h2><p>{{light-text}}</p></div>
+    <div class="crop" style="--zoom:200%;--x:-100%;--y:-40%"><img loading="lazy" src="{{root}}assets/images/resource-usage.webp" alt="{{light-alt}}"></div>
+  </article>
+</section>
+
+<section class="leave"><div class="wrap">
+  <h2>{{leave-title}}</h2>
+  <ul>
+    <li><strong>{{leave-1}}</strong>{{leave-1-text}}</li>
+    <li><strong>{{leave-2}}</strong>{{leave-2-text}}</li>
+    <li><strong>{{leave-3}}</strong>{{leave-3-text}}</li>
+  </ul>
+  <a href="{{root}}{{guide}}safety.html">{{leave-more}}</a>
+</div></section>
+
+<section class="wrap get" id="get">
+  <h2>{{get-title}}</h2>
+  <div class="actions">
+    <a class="button first" href="https://github.com/Serajian/khana/releases">{{get-download}}</a>
+    <a class="button" href="{{root}}{{guide}}start.html">{{get-how}}</a>
+  </div>
+  <p>{{get-build}}</p>
+  <pre><code>git clone https://github.com/Serajian/khana
+cd khana
+cargo run --release</code></pre>
+</section>
+</main>
+
+<footer class="bottom"><div class="wrap">
+  <span>{{foot}}</span>
+  <a href="{{root}}{{guide}}contribute.html">{{foot-contribute}}</a>
+  <a href="https://github.com/Serajian/khana/issues">{{foot-issues}}</a>
+</div></footer>
+<script src="{{root}}assets/site.js"></script>
+</body>
+</html>
