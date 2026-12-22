@@ -7,10 +7,10 @@ use std::time::Duration;
 use gpui::accesskit::Role;
 use gpui::{Context, IntoElement, Task, Window, div, prelude::*, px};
 
-use super::Khana;
 use super::code::Want;
 use super::kit::{button, dot, primary, theme, tip};
 use super::palette::Mode;
+use super::{Command, Khana};
 use crate::core::buffer::Buffer;
 use crate::core::git::Status;
 use crate::core::lsp::{Client, Event, Place, Problem, Server, place, utf16};
@@ -119,7 +119,9 @@ impl Khana {
 
     pub fn install_server(&mut self, cx: &mut Context<Self>) {
         let tools = self.tools();
-        let Some(helper) = &mut self.helper else { return };
+        let Some(helper) = self.helper.as_mut().filter(|helper| helper.state == State::Missing) else {
+            return self.fail("No language server is missing here.", cx);
+        };
         helper.state = State::Installing;
         let (root, server) = (helper.root.clone(), helper.server);
         let work = cx.background_spawn(async move { server.install(&tools) });
@@ -290,9 +292,14 @@ impl Khana {
                 .border_t_1()
                 .border_color(t.border)
                 .child(div().flex_1().min_w(px(320.)).line_height(px(19.)).child(text))
-                .child(button("offer-later", "Not now", t).on_click(cx.listener(dismiss)))
+                .child(
+                    button("offer-later", "Not now", t)
+                        .tooltip(tip("Do not offer it again"))
+                        .on_click(cx.listener(dismiss)),
+                )
                 .child(
                     primary("offer-install", "Install", t)
+                        .tooltip(tip(self.hint("Install it for this project", Command::Server)))
                         .on_click(cx.listener(|this, _, _, cx| this.install_server(cx))),
                 ),
         )

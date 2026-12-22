@@ -22,26 +22,60 @@ pub enum Command {
     Symbols,
     Text,
     Line,
+    Definition,
     Next,
     Previous,
-    Toggle,
+    Accept,
+    Reject,
+    Restore,
     Viewed,
+    Bookmark,
     Follow,
+    Compare,
+    FromNow,
+    Sort,
+    Commit,
+    Browser,
+    Edit,
+    Save,
+    Cancel,
+    Toggle,
+    Unified,
+    Split,
+    Code,
+    Fold,
     Wrap,
     Larger,
     Smaller,
-    Bookmark,
     Project,
     Changes,
     Git,
     Structure,
     Bookmarks,
+    Pulls,
     Problems,
     Terminal,
-    NextTab,
-    CloseTab,
+    SidePanel,
+    BottomPanel,
+    Usage,
+    Notifications,
+    News,
+    Dismiss,
     Settings,
-    Definition,
+    Open,
+    CloseProject,
+    NextProject,
+    PreviousProject,
+    NextTab,
+    PreviousTab,
+    CloseTab,
+    Rename,
+    MoveOut,
+    Ungroup,
+    Theme,
+    Notify,
+    Server,
+    Update,
 }
 
 /// Pressing Shift twice. gpui has no name for it, so the window watches for it itself.
@@ -51,7 +85,7 @@ pub const DOUBLE_SHIFT: &str = "shift shift";
 #[rustfmt::skip]
 pub const COMMANDS: &[(Command, &str, [&str; 4])] = &[
     (Command::Palette, "Search everywhere", [DOUBLE_SHIFT, DOUBLE_SHIFT, "cmd-shift-p", "ctrl-shift-p"]),
-    (Command::Action, "Find action", ["cmd-shift-a", "ctrl-shift-a", "", ""]),
+    (Command::Action, "Find action", ["cmd-shift-a", "ctrl-shift-a", "f1", "f1"]),
     (Command::Files, "Go to file", ["cmd-shift-o", "ctrl-shift-n", "cmd-p", "ctrl-p"]),
     (Command::Symbols, "Go to symbol", ["cmd-alt-o", "ctrl-alt-shift-n", "cmd-shift-o", "ctrl-shift-o"]),
     (Command::Text, "Find in files", ["cmd-shift-f", "ctrl-shift-f", "cmd-shift-f", "ctrl-shift-f"]),
@@ -59,23 +93,68 @@ pub const COMMANDS: &[(Command, &str, [&str; 4])] = &[
     (Command::Definition, "Go to definition", ["cmd-b", "ctrl-b", "f12", "f12"]),
     (Command::Next, "Next change", ["f7", "f7", "alt-f5", "alt-f5"]),
     (Command::Previous, "Previous change", ["shift-f7", "shift-f7", "alt-shift-f5", "alt-shift-f5"]),
-    (Command::Toggle, "Diff / code view", ["cmd-d", "ctrl-d", "cmd-k d", "ctrl-k d"]),
+    (Command::Accept, "Accept this change", ["alt-a", "alt-a", "alt-a", "alt-a"]),
+    (Command::Reject, "Reject this change", ["alt-r", "alt-r", "alt-r", "alt-r"]),
+    (Command::Restore, "Take back the last accept or reject", ["cmd-z", "ctrl-z", "cmd-z", "ctrl-z"]),
     (Command::Viewed, "Mark file as viewed", ["alt-v", "alt-v", "alt-v", "alt-v"]),
+    (Command::Bookmark, "Bookmark this change", ["f3", "f11", "cmd-alt-k", "ctrl-alt-k"]),
     (Command::Follow, "Follow the agent", ["alt-f", "alt-f", "alt-f", "alt-f"]),
-    (Command::Wrap, "Wrap long lines", ["", "", "alt-z", "alt-z"]),
+    (Command::Compare, "Compare with…", ["alt-p", "alt-p", "alt-p", "alt-p"]),
+    (Command::FromNow, "Count changes from now", ["alt-t", "alt-t", "alt-t", "alt-t"]),
+    (Command::Sort, "Sort changes by folder or time", ["alt-o", "alt-o", "alt-o", "alt-o"]),
+    (Command::Commit, "Commit", ["cmd-k", "ctrl-k", "cmd-enter", "ctrl-enter"]),
+    (Command::Browser, "Open the pull request in the browser", ["alt-g", "alt-g", "alt-g", "alt-g"]),
+    (Command::Edit, "Edit this file, or stop editing", ["f4", "f4", "f4", "f4"]),
+    (Command::Save, "Save the edit now", ["cmd-s", "ctrl-s", "cmd-s", "ctrl-s"]),
+    (Command::Cancel, "Cancel the edit", ["cmd-alt-z", "ctrl-alt-z", "cmd-alt-z", "ctrl-alt-z"]),
+    (Command::Toggle, "Diff / code view", ["cmd-d", "ctrl-d", "cmd-k d", "ctrl-k d"]),
+    (Command::Unified, "Unified view", ["alt-d", "alt-d", "alt-d", "alt-d"]),
+    (Command::Split, "Side by side view", ["alt-s", "alt-s", "alt-s", "alt-s"]),
+    (Command::Code, "Code view", ["alt-c", "alt-c", "alt-c", "alt-c"]),
+    (Command::Fold, "Hide unchanged lines", ["alt-h", "alt-h", "alt-h", "alt-h"]),
+    (Command::Wrap, "Wrap long lines", ["alt-w", "alt-w", "alt-z", "alt-z"]),
     (Command::Larger, "Larger text", ["cmd-=", "ctrl-=", "cmd-=", "ctrl-="]),
     (Command::Smaller, "Smaller text", ["cmd--", "ctrl--", "cmd--", "ctrl--"]),
-    (Command::Bookmark, "Bookmark this change", ["f3", "f11", "", ""]),
     (Command::Project, "Project", ["cmd-1", "alt-1", "cmd-shift-e", "ctrl-shift-e"]),
     (Command::Changes, "Changes", ["cmd-0", "alt-0", "ctrl-shift-g", "ctrl-shift-g"]),
-    (Command::Git, "Git", ["cmd-9", "alt-9", "", ""]),
-    (Command::Structure, "Structure", ["cmd-7", "alt-7", "", ""]),
-    (Command::Bookmarks, "Bookmarks", ["cmd-2", "alt-2", "", ""]),
+    (Command::Git, "Git", ["cmd-9", "alt-9", "ctrl-shift-h", "ctrl-shift-h"]),
+    (Command::Structure, "Structure", ["cmd-7", "alt-7", "ctrl-shift-s", "ctrl-shift-s"]),
+    (Command::Bookmarks, "Bookmarks", ["cmd-2", "alt-2", "ctrl-shift-b", "ctrl-shift-b"]),
+    (Command::Pulls, "Pull requests", ["cmd-3", "alt-3", "ctrl-shift-r", "ctrl-shift-r"]),
     (Command::Problems, "Problems", ["cmd-6", "alt-6", "cmd-shift-m", "ctrl-shift-m"]),
     (Command::Terminal, "Terminal", ["alt-f12", "alt-f12", "ctrl-`", "ctrl-`"]),
-    (Command::NextTab, "Next file tab", ["ctrl-right", "alt-right", "ctrl-tab", "ctrl-tab"]),
-    (Command::CloseTab, "Close file tab", ["cmd-w", "ctrl-f4", "cmd-w", "ctrl-w"]),
+    (Command::SidePanel, "Show or hide the side panel", ["shift-escape", "shift-escape", "cmd-b", "ctrl-b"]),
+    (Command::BottomPanel, "Show or hide the bottom panel", ["alt-shift-f12", "alt-shift-f12", "cmd-j", "ctrl-j"]),
+    (Command::Usage, "Resource usage", ["alt-m", "alt-m", "alt-m", "alt-m"]),
+    (Command::Notifications, "Notifications", ["alt-b", "alt-b", "alt-b", "alt-b"]),
+    (Command::News, "Go to the project an agent finished in", ["alt-j", "alt-j", "alt-j", "alt-j"]),
+    (Command::Dismiss, "Close a message or a list", ["escape", "escape", "escape", "escape"]),
     (Command::Settings, "Settings", ["cmd-,", "ctrl-alt-s", "cmd-,", "ctrl-,"]),
+    (Command::Open, "Open a project folder", ["cmd-o", "ctrl-o", "cmd-o", "ctrl-o"]),
+    (Command::CloseProject, "Close project", ["cmd-shift-w", "ctrl-shift-f4", "cmd-k f", "ctrl-k f"]),
+    (Command::NextProject, "Next project", ["cmd-alt-right", "alt-shift-right", "cmd-alt-right", "alt-shift-right"]),
+    (Command::PreviousProject, "Previous project", ["cmd-alt-left", "alt-shift-left", "cmd-alt-left", "alt-shift-left"]),
+    (Command::NextTab, "Next file tab", ["ctrl-right", "alt-right", "ctrl-tab", "ctrl-tab"]),
+    (Command::PreviousTab, "Previous file tab", ["ctrl-left", "alt-left", "ctrl-shift-tab", "ctrl-shift-tab"]),
+    (Command::CloseTab, "Close file tab", ["cmd-w", "ctrl-f4", "cmd-w", "ctrl-w"]),
+    (Command::Rename, "Rename group", ["shift-f6", "shift-f6", "f2", "f2"]),
+    (Command::MoveOut, "Move project out of its group", ["alt-shift-m", "alt-shift-m", "alt-shift-m", "alt-shift-m"]),
+    (Command::Ungroup, "Ungroup, keep projects open", ["alt-shift-g", "alt-shift-g", "alt-shift-g", "alt-shift-g"]),
+    (Command::Theme, "Next theme", ["alt-shift-t", "alt-shift-t", "alt-shift-t", "alt-shift-t"]),
+    (Command::Notify, "Notify me when an agent finishes", ["alt-shift-b", "alt-shift-b", "alt-shift-b", "alt-shift-b"]),
+    (Command::Server, "Install the language server", ["alt-shift-s", "alt-shift-s", "alt-shift-s", "alt-shift-s"]),
+    (Command::Update, "Look for a new version, or install it", ["alt-shift-l", "alt-shift-l", "alt-shift-l", "alt-shift-l"]),
+];
+
+/// What the commands are for. Each part starts at its command and goes on to the next one.
+pub const PARTS: &[(Command, &str)] = &[
+    (Command::Palette, "Find"),
+    (Command::Next, "Review"),
+    (Command::Edit, "Edit"),
+    (Command::Toggle, "View"),
+    (Command::Project, "Panels"),
+    (Command::Open, "Projects and files"),
+    (Command::Theme, "Khana"),
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,8 +194,16 @@ impl Keys {
         if taken { "" } else { key }
     }
 
+    /// The first own key makes a custom set out of the one in use.
+    fn own(&mut self) {
+        if self.keymap != Keymap::Custom {
+            (self.base, self.keymap) = (self.keymap, Keymap::Custom);
+        }
+    }
+
     /// Gives a command its own key and takes that key from any other command.
     pub fn set(&mut self, command: Command, key: &str) {
+        self.own();
         for (other, ..) in COMMANDS {
             if self.key(*other) == key {
                 self.mine.insert(*other, String::new());
@@ -127,6 +214,7 @@ impl Keys {
 
     /// Takes the key of a command away.
     pub fn clear(&mut self, command: Command) {
+        self.own();
         self.mine.insert(command, String::new());
     }
 
@@ -250,10 +338,27 @@ mod tests {
     }
 
     #[test]
+    fn a_change_to_a_built_in_set_makes_a_custom_one() {
+        let mut keys = Keys { keymap: Keymap::VsCode, ..Default::default() };
+        keys.set(Command::Viewed, "f8");
+        assert_eq!((keys.keymap, keys.base), (Keymap::Custom, Keymap::VsCode));
+        assert_eq!((keys.key_on(Command::Viewed, true), keys.key_on(Command::Files, true)), ("f8", "cmd-p"));
+        let mut keys = Keys::default();
+        keys.clear(Command::Viewed);
+        assert_eq!((keys.keymap, keys.key(Command::Viewed)), (Keymap::Custom, ""));
+    }
+
+    #[test]
+    fn every_command_has_a_key_in_every_set() {
+        for (_, name, keys) in COMMANDS {
+            assert!(keys.iter().all(|key| !key.is_empty()), "{name} has no key");
+        }
+    }
+
+    #[test]
     fn no_built_in_set_uses_a_key_twice() {
         for column in 0..4 {
-            let mut keys: Vec<_> =
-                COMMANDS.iter().map(|it| it.2[column]).filter(|key| !key.is_empty()).collect();
+            let mut keys: Vec<_> = COMMANDS.iter().map(|it| it.2[column]).collect();
             let count = keys.len();
             keys.sort();
             keys.dedup();

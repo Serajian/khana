@@ -7,7 +7,7 @@ use gpui::{App, Context, IntoElement, Rgba, div, prelude::*, px, relative};
 
 use super::kit::{button, line, segments, shadow, tap, theme, tip};
 use super::servers::State;
-use super::{Act, Khana, Popup};
+use super::{Act, Command, Khana, Popup};
 use crate::core::processes::Load;
 use crate::icons::Icon;
 
@@ -148,7 +148,7 @@ impl Khana {
             .px(px(9.))
             .rounded(px(6.))
             .map(|it| if on { it.bg(t.sel) } else { it.hover(|style| style.bg(t.sel)) })
-            .tooltip(tip("See what uses memory and CPU"))
+            .tooltip(tip(self.hint("See what uses memory and CPU", Command::Usage)))
             .on_click(cx.listener(|this, _, _, cx| this.show_usage(cx)))
             .child(super::kit::icon(Icon::Usage).text_color(t.text))
             .child(div().text_color(t.text).child(format!("RAM {}", megabytes(all.memory))))
@@ -176,7 +176,7 @@ impl Khana {
                 this.usage_by = it;
                 cx.notify();
             });
-            (label.into(), by == it, press)
+            (label.into(), by == it, press, None)
         };
         let tabs = [
             tab(format!("RAM {}", megabytes(all.memory)), By::Memory),

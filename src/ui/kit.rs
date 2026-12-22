@@ -172,15 +172,18 @@ pub fn icon_button(
 
 pub type Press = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// A name, whether it is the chosen one, what it does, and what to say about it.
+pub type Segment = (SharedString, bool, Press, Option<String>);
+
 /// Buttons side by side of which one is chosen.
 pub fn segments(
     id: &'static str,
     height: f32,
     wide: bool,
-    options: impl IntoIterator<Item = (SharedString, bool, Press)>,
+    options: impl IntoIterator<Item = Segment>,
     t: &'static Theme,
 ) -> impl IntoElement {
-    let options = options.into_iter().enumerate().map(|(index, (label, on, press))| {
+    let options = options.into_iter().enumerate().map(|(index, (label, on, press, about))| {
         tap((id, index), label.clone(), t)
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .h(px(height))
@@ -194,6 +197,7 @@ pub fn segments(
             .when(on, |it| it.bg(t.sel))
             .when(!on, |it| it.hover(|style| style.text_color(t.strong)))
             .on_click(move |_, window, cx| press(window, cx))
+            .when_some(about, |it, about| it.tooltip(tip(about)))
             .child(label)
     });
     div()

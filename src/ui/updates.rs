@@ -5,9 +5,9 @@ use std::time::{Duration, SystemTime};
 use anyhow::Result;
 use gpui::{Context, IntoElement, Window, div, prelude::*, px};
 
-use super::Khana;
-use super::kit::{button, link, primary, theme};
+use super::kit::{button, link, primary, theme, tip};
 use super::notices::card;
+use super::{Command, Khana};
 use crate::core::update::{Release, VERSION, install, newest};
 
 const DAY: Duration = Duration::from_secs(24 * 3600);
@@ -108,6 +108,24 @@ impl Khana {
         cx.notify();
     }
 
+    /// Goes one step on: look for a new version, install it, start it.
+    pub fn run_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.update.as_ref().map(|update| update.step) {
+            None if self.place.is_none() => {
+                self.fail("You have built this Khana yourself, so it does not look for new versions.", cx)
+            }
+            None => self.look_for_update(true, cx),
+            Some(Step::Offered) => self.start_update(cx),
+            Some(Step::Installing) => {}
+            Some(Step::Installed) => self.restart(window, cx),
+        }
+    }
+
+    /// Closes the message about a new version. Says whether there was one to close.
+    pub fn put_off_update(&mut self) -> bool {
+        self.update.take_if(|update| update.step != Step::Installing).is_some()
+    }
+
     pub fn forget_update(&mut self, cx: &mut Context<Self>) {
         self.update = None;
         cx.notify();
@@ -135,7 +153,9 @@ impl Khana {
         };
         let page = update.release.page.clone();
         let later = |label: &'static str| {
-            button("update-later", label, t).on_click(cx.listener(|this, _, _, cx| this.forget_update(cx)))
+            button("update-later", label, t)
+                .tooltip(tip(self.hint("Close this message", Command::Dismiss)))
+                .on_click(cx.listener(|this, _, _, cx| this.forget_update(cx)))
         };
         let buttons = div().flex().items_center().gap(px(8.)).justify_end();
         let buttons = match update.step {
@@ -150,6 +170,7 @@ impl Khana {
                     .child(later("Later"))
                     .child(
                         primary("update-start", "Update", t)
+                            .tooltip(tip(self.hint("Install the new version", Command::Update)))
                             .on_click(cx.listener(|this, _, _, cx| this.start_update(cx))),
                     ),
             ),
@@ -157,6 +178,7 @@ impl Khana {
             Step::Installed => Some(
                 buttons.child(later("Later")).child(
                     primary("update-restart", "Restart", t)
+                        .tooltip(tip(self.hint("Start the new version", Command::Update)))
                         .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
                 ),
             ),

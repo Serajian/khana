@@ -337,35 +337,43 @@ impl Khana {
         let project = self.current();
         let mut all = vec![
             run("Wrap long lines", Command::Wrap).on(now.wrap),
-            entry("Hide unchanged lines", |this, _, cx| this.change_settings(cx, |it| it.fold = !it.fold))
-                .on(now.fold),
+            run("Hide unchanged lines", Command::Fold).on(now.fold),
             run("Larger text", Command::Larger),
             run("Smaller text", Command::Smaller),
             run("Follow the agent", Command::Follow).on(self.follow),
-            entry("Notify me when an agent finishes", |this, _, cx| {
-                this.change_settings(cx, |settings| settings.notify = !settings.notify);
-            })
-            .on(now.notify),
-            entry("Open a project folder…", |this, window, cx| this.open_folder(window, cx)),
+            run("Notify me when an agent finishes", Command::Notify).on(now.notify),
+            run("Open a project folder…", Command::Open),
         ];
         if let Some(project) = project {
             let viewed = project.shown.file.as_ref().is_some_and(|file| project.viewed(file) == Viewed::Yes);
             all.extend([
                 run("Next change", Command::Next),
                 run("Previous change", Command::Previous),
-                entry("Accept this change", |this, _, cx| this.resolve(true, cx)),
-                entry("Reject this change", |this, _, cx| this.resolve(false, cx)),
+                run("Accept this change", Command::Accept),
+                run("Reject this change", Command::Reject),
+                run("Take back the last accept or reject", Command::Restore),
                 run("Mark file as viewed", Command::Viewed).on(viewed),
                 run("Bookmark this change", Command::Bookmark),
                 run("Go to definition", Command::Definition),
             ]);
+            match self.editing_here() {
+                Some(_) => all.extend([
+                    run("Save the edit now", Command::Save),
+                    run("Stop editing", Command::Edit),
+                    run("Cancel the edit", Command::Cancel),
+                ]),
+                None => all.push(run("Edit this file", Command::Edit)),
+            }
+            if project.pull.is_some() {
+                all.push(run("Open the pull request in the browser", Command::Browser));
+            }
         }
-        for (label, view) in [("Unified", View::Unified), ("Side by side", View::Split), ("Code", View::Code)]
-        {
-            let act =
-                move |this: &mut Khana, _: &mut Window, cx: &mut Context<Khana>| this.set_view(view, cx);
-            all.push(entry(format!("View: {label}"), act).current(self.view == view));
-        }
+        all.extend([
+            run("View: Unified", Command::Unified).current(self.view == View::Unified),
+            run("View: Side by side", Command::Split).current(self.view == View::Split),
+            run("View: Code", Command::Code).current(self.view == View::Code),
+            run("View: Diff / code", Command::Toggle),
+        ]);
         if let Some(project) = project.filter(|project| project.has_git()) {
             let bases = [
                 ("Last commit", Base::Commit),
@@ -377,7 +385,12 @@ impl Khana {
                     move |this: &mut Khana, _: &mut Window, cx: &mut Context<Khana>| this.set_base(base, cx);
                 all.push(entry(format!("Compare with: {label}"), act).current(project.listing.base == base));
             }
-            all.push(entry("Count changes from now", |this, _, cx| this.count_from_now(cx)));
+            all.extend([
+                run("Compare with…", Command::Compare),
+                run("Count changes from now", Command::FromNow),
+                run("Sort changes by folder or time", Command::Sort),
+                run("Commit…", Command::Commit),
+            ]);
         }
         all.extend([
             run("Go to file…", Command::Files),
@@ -386,12 +399,12 @@ impl Khana {
             run("Find in files…", Command::Text),
         ]);
         let panels = [
-            ("Project", Side::Project, Some(Command::Project)),
-            ("Changes", Side::Changes, Some(Command::Changes)),
-            ("Git", Side::Git, Some(Command::Git)),
-            ("Structure", Side::Structure, Some(Command::Structure)),
-            ("Bookmarks", Side::Bookmarks, Some(Command::Bookmarks)),
-            ("Pull requests", Side::Pulls, None),
+            ("Project", Side::Project, Command::Project),
+            ("Changes", Side::Changes, Command::Changes),
+            ("Git", Side::Git, Command::Git),
+            ("Structure", Side::Structure, Command::Structure),
+            ("Bookmarks", Side::Bookmarks, Command::Bookmarks),
+            ("Pull requests", Side::Pulls, Command::Pulls),
         ];
         for (label, side, command) in panels {
             let verb = if self.side == Some(side) { "Hide" } else { "Show" };
@@ -400,7 +413,7 @@ impl Khana {
                 this.show_side(side, cx);
             };
             all.push(Entry {
-                key: command.map(|command| keys.text(command)).unwrap_or_default().into(),
+                key: keys.text(command).into(),
                 ..entry(format!("{verb} panel: {label}"), flip)
             });
         }
@@ -419,11 +432,21 @@ impl Khana {
                 ..entry(format!("{verb} panel: {label}"), flip)
             });
         }
-        all.push(entry("Show resource usage", |this, _, cx| this.show_usage(cx)));
+        all.extend([
+            run("Show or hide the side panel", Command::SidePanel),
+            run("Show or hide the bottom panel", Command::BottomPanel),
+            run("Show resource usage", Command::Usage),
+            run("Show notifications", Command::Notifications),
+            run("Look for a new version, or install it", Command::Update),
+        ]);
+        if !self.notes.is_empty() {
+            all.push(run("Go to the project an agent finished in", Command::News));
+        }
         if let Some(helper) = self.helper.as_ref().filter(|helper| helper.state == servers::State::Missing) {
             let label = format!("Install language server: {}", helper.server.name);
-            all.push(entry(label, |this, _, cx| this.install_server(cx)));
+            all.push(run(&label, Command::Server));
         }
+        all.push(run("Next theme", Command::Theme));
         for id in ThemeId::ALL {
             let pick = move |this: &mut Khana, _: &mut Window, cx: &mut Context<Khana>| {
                 this.change_settings(cx, |settings| settings.theme = id);
@@ -439,7 +462,26 @@ impl Khana {
             all.push(entry(format!("Keymap: {label}"), pick).current(keys.keymap == keymap));
         }
         self.project_actions(&mut all);
-        all.extend([run("Close file tab", Command::CloseTab), run("Settings", Command::Settings)]);
+        if let Some(open) = &self.workspace.open {
+            let label = self.workspace.label(open);
+            let slot = self.workspace.slot_of(open).map(|slot| &self.workspace.slots[slot]);
+            if let Some(Slot::Group { name, .. }) = slot {
+                all.extend([
+                    run(&format!("Rename group: {name}"), Command::Rename),
+                    run(&format!("Ungroup: {name}"), Command::Ungroup),
+                    run(&format!("Move {label} out of its group"), Command::MoveOut),
+                ]);
+            }
+            all.extend([
+                run(&format!("Close project: {label}"), Command::CloseProject),
+                run("Next project", Command::NextProject),
+                run("Previous project", Command::PreviousProject),
+                run("Next file tab", Command::NextTab),
+                run("Previous file tab", Command::PreviousTab),
+                run("Close file tab", Command::CloseTab),
+            ]);
+        }
+        all.push(run("Settings", Command::Settings));
         all
     }
 
@@ -454,26 +496,6 @@ impl Khana {
                 all.push(entry(label, go).current(self.is_open(root)).sub(group.to_string()));
             }
         }
-        let Some(open) = self.workspace.open.clone() else { return };
-        let Some(slot) = self.workspace.slot_of(&open) else { return };
-        let label = self.workspace.label(&open);
-        if let Slot::Group { name, .. } = &self.workspace.slots[slot] {
-            all.push(entry(format!("Rename group: {name}"), move |this, window, cx| {
-                this.start_rename(slot, window, cx)
-            }));
-            all.push(entry(format!("Ungroup: {name}"), move |this, _, cx| {
-                this.workspace.ungroup(slot);
-                this.remember(cx);
-                cx.notify();
-            }));
-            let root = open.clone();
-            all.push(entry(format!("Move {label} out of its group"), move |this, _, cx| {
-                this.move_out(&root, cx)
-            }));
-        }
-        all.push(entry(format!("Close project: {label}"), move |this, window, cx| {
-            this.close_project(&open, window, cx)
-        }));
     }
 
     pub fn palette_view(

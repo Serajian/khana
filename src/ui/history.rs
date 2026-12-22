@@ -4,8 +4,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use gpui::{AnyElement, Context, div, prelude::*, px};
 
-use super::kit::{CODE_FONT, heading, line, note, tap, theme};
-use super::{Khana, Side, ago};
+use super::kit::{CODE_FONT, heading, line, note, tap, theme, tip};
+use super::{Command, Khana, Side, ago, counted};
 use crate::core::git::{Branch, Commit};
 
 /// How many commits the panel shows.
@@ -143,8 +143,29 @@ impl Khana {
                         .when(rest > 0, |it| it.child(format!("and {rest} more")))
                 }))
         });
+        let pending = project.listing.scan.pending;
+        let open = (pending > 0).then(|| {
+            tap("not-committed", "Not committed yet", t)
+                .justify_between()
+                .gap(px(8.))
+                .h(px(34.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .hover(|style| style.bg(t.sel))
+                .tooltip(tip(self.hint("Show the changes", Command::Changes)))
+                .on_click(cx.listener(|this, _, _, cx| this.show_side(Some(Side::Changes), cx)))
+                .child(div().text_color(t.strong).child("Not committed yet"))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.))
+                        .text_color(t.modified)
+                        .child(counted(pending, "file", "files")),
+                )
+        });
         Some(
-            area.child(heading("Branches", t).mt(px(4.)).mx(px(8.)).mb(px(6.)))
+            area.children(open)
+                .child(heading("Branches", t).mt(px(4.)).mx(px(8.)).mb(px(6.)))
                 .children(branches)
                 .child(heading("Commits", t).mt(px(16.)).mx(px(8.)).mb(px(6.)))
                 .children(commits)

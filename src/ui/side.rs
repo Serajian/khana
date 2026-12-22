@@ -4,12 +4,11 @@ use std::rc::Rc;
 
 use gpui::accesskit::{Role, Toggled};
 use gpui::{
-    AnyElement, ClickEvent, Context, IntoElement, KeyDownEvent, ScrollStrategy, Window, div, prelude::*, px,
-    relative, uniform_list,
+    AnyElement, ClickEvent, Context, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ScrollStrategy,
+    Window, div, prelude::*, px, relative, uniform_list,
 };
 
 use super::bottom::Bottom;
-use super::header::with_key;
 use super::kit::{
     button, checkbox, icon, icon_button, line, not_yet, note, primary, segments, select, tap, theme, tip,
 };
@@ -90,8 +89,8 @@ impl Khana {
             let changes = &project.listing.scan.changes;
             changes.iter().filter(|change| project.viewed(&change.path) != Viewed::Yes).count()
         });
-        let entry = |name: &'static str, shape: Icon, command: Option<Command>, on: bool, flip: Act| {
-            let badge = (command == Some(Command::Changes) && left > 0).then(|| {
+        let entry = |name: &'static str, shape: Icon, command: Command, on: bool, flip: Act| {
+            let badge = (command == Command::Changes && left > 0).then(|| {
                 div()
                     .absolute()
                     .top(px(3.))
@@ -120,10 +119,7 @@ impl Khana {
                 .rounded(px(8.))
                 .when(on, |it| it.bg(t.sel))
                 .when(!on, |it| it.hover(|style| style.bg(t.panel)))
-                .tooltip(tip(match command {
-                    Some(command) => with_key(name, self.settings.keys.text(command)),
-                    None => name.into(),
-                }))
+                .tooltip(tip(self.hint(name, command)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| flip(this, window, cx)))
                 .child(icon(shape).text_color(if on { t.strong } else { t.muted }))
                 .child(div().text_size(px(11.)).text_color(if on { t.strong } else { t.muted }).child(name))
@@ -140,18 +136,18 @@ impl Khana {
             entry(
                 name,
                 shape,
-                Some(command),
+                command,
                 on,
                 Rc::new(move |this, window, cx| this.show_bottom(next, window, cx)),
             )
         };
         let top = [
-            side(Side::Project, "Project", Icon::Project, Some(Command::Project)),
-            side(Side::Changes, "Changes", Icon::Changes, Some(Command::Changes)),
-            side(Side::Git, "Git", Icon::Git, Some(Command::Git)),
-            side(Side::Structure, "Structure", Icon::Structure, Some(Command::Structure)),
-            side(Side::Bookmarks, "Bookmarks", Icon::Bookmarks, Some(Command::Bookmarks)),
-            side(Side::Pulls, "Pulls", Icon::Pulls, None),
+            side(Side::Project, "Project", Icon::Project, Command::Project),
+            side(Side::Changes, "Changes", Icon::Changes, Command::Changes),
+            side(Side::Git, "Git", Icon::Git, Command::Git),
+            side(Side::Structure, "Structure", Icon::Structure, Command::Structure),
+            side(Side::Bookmarks, "Bookmarks", Icon::Bookmarks, Command::Bookmarks),
+            side(Side::Pulls, "Pulls", Icon::Pulls, Command::Pulls),
         ];
         let low = [
             bottom(Bottom::Problems, "Problems", Icon::Problems, Command::Problems),
@@ -190,7 +186,7 @@ impl Khana {
         };
         let body = match side {
             Side::Project => self.tree(window, cx)?,
-            Side::Changes => self.changes(cx)?,
+            Side::Changes => self.changes(window, cx)?,
             Side::Git => self.history_panel(cx)?,
             Side::Pulls => self.pulls_panel(cx)?,
             Side::Structure => self.structure(cx)?,
@@ -219,8 +215,14 @@ impl Khana {
                         .pr(px(8.))
                         .child(line(title).text_color(t.strong).font_weight(gpui::FontWeight::SEMIBOLD))
                         .child(
-                            icon_button("hide-side", Icon::Hide, 28., "Hide panel", t)
-                                .on_click(cx.listener(|this, _, _, cx| this.show_side(None, cx))),
+                            icon_button(
+                                "hide-side",
+                                Icon::Hide,
+                                28.,
+                                self.hint("Hide panel", Command::SidePanel),
+                                t,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.show_side(None, cx))),
                         ),
                 )
                 .child(body),
@@ -300,7 +302,7 @@ impl Khana {
             Some(status) => Some((status_letter(status), status_color(status, t))),
             None => node.changed.then_some(("•", t.modified)),
         };
-        let path = node.path.clone();
+        let (path, menu, file) = (node.path.clone(), node.path.clone(), node.open.is_none());
         let row = div()
             .id(("row", at))
             .role(Role::TreeItem)
@@ -329,10 +331,20 @@ impl Khana {
             })
             .when(on, |it| it.bg(t.sel))
             .when(!on, |it| it.hover(|style| style.bg(t.sel)))
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.tree_focus, cx);
-                this.activate(&path, cx);
+                match event.click_count() {
+                    2 if file => this.edit_file(&path, window, cx),
+                    _ => this.activate(&path, cx),
+                }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    let items = this.file_items(&menu);
+                    this.open_menu(event.position, items, window, cx);
+                }),
+            )
             .child(div().w(px(10.)).flex_none().children(arrow))
             .child(shape)
             .child(line(name).flex_1().when(gone, |it| it.line_through()))
@@ -400,7 +412,45 @@ impl Khana {
         cx.notify();
     }
 
-    fn base_items(&self, base: Base) -> Vec<Item> {
+    /// The keys of the list of changes.
+    fn changes_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let sort = self.settings.sort;
+        let Some(project) = self.current() else { return };
+        let changes = project.changes(sort);
+        let Some(last) = changes.len().checked_sub(1) else { return };
+        let at = changes.iter().position(|change| Some(&change.path) == project.shown.file.as_ref());
+        let to = match (event.keystroke.key.as_str(), at) {
+            ("down", Some(at)) => (at + 1).min(last),
+            ("up", Some(at)) => at.saturating_sub(1),
+            ("down" | "up" | "home", _) => 0,
+            ("end", _) => last,
+            ("space", Some(_)) => {
+                self.run(Command::Viewed, window, cx);
+                return cx.stop_propagation();
+            }
+            ("enter", Some(_)) => {
+                self.start_edit(window, cx);
+                return cx.stop_propagation();
+            }
+            _ => return,
+        };
+        let path = changes[to].path.clone();
+        self.changes_scroll.scroll_to_item(to, ScrollStrategy::Nearest);
+        self.pick_change(&path, cx);
+        cx.stop_propagation();
+    }
+
+    /// Shows what has changed in a file.
+    fn pick_change(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.settings_view_diff();
+        self.show_view(cx);
+        self.pick(path, Some(Want::Hunk(0)), cx);
+    }
+
+    pub fn base_items(&self, base: Base) -> Vec<Item> {
         let choice =
             |label, it| Item { on: it == base, ..item(label, move |this, _, cx| this.set_base(it, cx)) };
         vec![
@@ -410,7 +460,7 @@ impl Khana {
         ]
     }
 
-    fn changes(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn changes(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = theme(cx);
         let project = self.current()?;
         if let Some(error) = &project.error {
@@ -438,12 +488,15 @@ impl Khana {
         };
         let count_text =
             if base == Base::Agent { "Counting from here. Start again" } else { "Count from now" };
-        let order = |label: &'static str, it: Sort| {
+        let order = |label: &'static str, about: &str, it: Sort| {
             let press =
                 Self::press(cx, move |this, _, cx| this.change_settings(cx, |settings| settings.sort = it));
-            (label.into(), sort == it, press)
+            (label.into(), sort == it, press, Some(self.hint(about, Command::Sort)))
         };
-        let sorts = [order("Folder", Sort::Folder), order("Time", Sort::Time)];
+        let sorts = [
+            order("Folder", "Files of one folder together", Sort::Folder),
+            order("Time", "The newest edit first", Sort::Time),
+        ];
         let top = div()
             .flex()
             .flex_none()
@@ -457,16 +510,20 @@ impl Khana {
                     .flex_col()
                     .gap(px(5.))
                     .child(div().text_size(px(12.)).text_color(t.muted).child("Compare with"))
-                    .child(select("base", "Compare with", base_label, t).on_click(cx.listener(
-                        move |this, event: &ClickEvent, window, cx| {
-                            let items = this.base_items(base);
-                            this.open_menu(event.position(), items, window, cx);
-                        },
-                    ))),
+                    .child(
+                        select("base", "Compare with", base_label, t)
+                            .tooltip(tip(self.hint("Compare with something else", Command::Compare)))
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                let items = this.base_items(base);
+                                this.open_menu(event.position(), items, window, cx);
+                            })),
+                    ),
             )
             .child(
                 button("count", count_text, t)
-                    .tooltip(tip("Only changes made after this moment are listed"))
+                    .tooltip(tip(
+                        self.hint("Only changes made after this moment are listed", Command::FromNow)
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| this.count_from_now(cx))),
             )
             .child(
@@ -501,6 +558,7 @@ impl Khana {
             );
         let count = changes.len();
         // Only the rows on screen are made, because an agent can change thousands of files.
+        let focused = self.changes_focus.is_focused(window);
         let list = uniform_list(
             "changes",
             count,
@@ -508,12 +566,25 @@ impl Khana {
                 let Some(project) = this.current() else { return Vec::new() };
                 let changes = project.changes(this.settings.sort);
                 let shown = changes.get(range.clone()).unwrap_or_default();
-                shown.iter().zip(range).map(|(change, at)| this.change_row(project, change, at, cx)).collect()
+                shown
+                    .iter()
+                    .zip(range)
+                    .map(|(change, at)| this.change_row(project, change, at, focused, cx))
+                    .collect()
             }),
         );
-        let empty = "No changes against this point. New edits show up here by themselves.";
+        let empty = match listing.scan.pending {
+            0 => "No changes. New edits show up here by themselves.".to_string(),
+            pending => {
+                let files = counted(pending, "file is", "files are");
+                format!("Nothing is left to review here. {files} not committed yet.")
+            }
+        };
         Some(
             div()
+                .id("changed-files")
+                .track_focus(&self.changes_focus)
+                .on_key_down(cx.listener(Self::changes_key))
                 .flex_1()
                 .min_h_0()
                 .flex()
@@ -522,13 +593,20 @@ impl Khana {
                 .pb(px(12.))
                 .child(top)
                 .when(count == 0, |it| it.child(note(empty, t)))
-                .when(count > 0, |it| it.child(list.flex_1().min_h_0()))
+                .when(count > 0, |it| it.child(list.track_scroll(&self.changes_scroll).flex_1().min_h_0()))
                 .when(listing.scan.pending > 0, |it| it.child(self.commit_box(project, cx)))
                 .into_any_element(),
         )
     }
 
-    fn change_row(&self, project: &Project, change: &Change, at: usize, cx: &Context<Self>) -> AnyElement {
+    fn change_row(
+        &self,
+        project: &Project,
+        change: &Change,
+        at: usize,
+        focused: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx);
         let path = &change.path;
         let on = project.shown.file.as_ref() == Some(path);
@@ -539,7 +617,25 @@ impl Khana {
             _ => (folder_name(path).to_string(), t.muted),
         };
         let name = file_name(path).to_string();
-        let (tick, pick) = (path.clone(), path.clone());
+        let (tick, pick, menu) = (path.clone(), path.clone(), path.clone());
+        let mark = if viewed == Viewed::Yes { "Mark as not viewed" } else { "Mark as viewed" };
+        let mark = if on { self.hint(mark, Command::Viewed) } else { mark.into() };
+        let counts = div()
+            .flex()
+            .flex_none()
+            .gap(px(5.))
+            .text_size(px(11.5))
+            .font_weight(gpui::FontWeight::NORMAL)
+            .child(div().text_color(t.added).child(format!("+{}", change.added)))
+            .child(div().text_color(t.removed).child(format!("−{}", change.removed)));
+        let letter = div()
+            .w(px(12.))
+            .flex_none()
+            .text_right()
+            .text_size(px(11.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(status_color(change.status, t))
+            .child(status_letter(change.status));
         div()
             .flex()
             .items_center()
@@ -548,10 +644,20 @@ impl Khana {
             .gap(px(8.))
             .px(px(8.))
             .rounded(px(6.))
+            .border_1()
+            .border_color(if on && focused { t.accent } else { gpui::Rgba::default() })
             .when(on, |it| it.bg(t.sel))
+            .when(!on, |it| it.hover(|style| style.bg(t.sel)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    let items = this.file_items(&menu);
+                    this.open_menu(event.position, items, window, cx);
+                }),
+            )
             .child(
                 checkbox(("viewed", at), format!("Viewed: {name}"), viewed == Viewed::Yes, t)
-                    .tooltip(tip("Viewed"))
+                    .tooltip(tip(mark))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_viewed(&tick, viewed != Viewed::Yes, cx);
                     })),
@@ -561,44 +667,34 @@ impl Khana {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .flex_col()
-                    .items_start()
-                    .justify_center()
-                    .line_height(relative(1.3))
-                    .gap(px(2.))
+                    .gap(px(8.))
                     .text_color(if viewed == Viewed::Yes { t.muted } else { t.strong })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.settings_view_diff();
-                        this.show_view(cx);
-                        this.pick(&pick, Some(Want::Hunk(0)), cx);
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        window.focus(&this.changes_focus, cx);
+                        match event.click_count() {
+                            2 => this.edit_file(&pick, window, cx),
+                            _ => this.pick_change(&pick, cx),
+                        }
                     }))
                     .child(
-                        line(name)
-                            .max_w_full()
-                            .when(change.status == Status::Deleted, |it| it.line_through()),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .line_height(relative(1.3))
+                            .gap(px(2.))
+                            .child(
+                                line(name)
+                                    .max_w_full()
+                                    .when(change.status == Status::Deleted, |it| it.line_through()),
+                            )
+                            .when(!below.is_empty(), |it| {
+                                it.child(line(below).max_w_full().text_size(px(11.)).text_color(color))
+                            }),
                     )
-                    .when(!below.is_empty(), |it| {
-                        it.child(line(below).max_w_full().text_size(px(11.)).text_color(color))
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .gap(px(5.))
-                    .text_size(px(11.5))
-                    .child(div().text_color(t.added).child(format!("+{}", change.added)))
-                    .child(div().text_color(t.removed).child(format!("−{}", change.removed))),
-            )
-            .child(
-                div()
-                    .w(px(12.))
-                    .flex_none()
-                    .text_right()
-                    .text_size(px(11.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(status_color(change.status, t))
-                    .child(status_letter(change.status)),
+                    .child(counts)
+                    .child(letter),
             )
             .into_any_element()
     }
@@ -627,7 +723,9 @@ impl Khana {
             )
             .child(
                 if ready { primary("commit", label, t) } else { not_yet("commit", label, t) }
-                    .tooltip(tip("Commits every file that differs from the last commit"))
+                    .tooltip(tip(
+                        self.hint("Commit every file that differs from the last commit", Command::Commit)
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| this.commit(cx))),
             )
     }
