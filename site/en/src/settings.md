@@ -40,7 +40,7 @@ A Khana that you have built yourself shows only its version here. [What it asks 
 
 ## Shortcuts
 
-Choose JetBrains, VS Code or Custom. Custom starts as a copy of one of the two. Press **Change** next to a command, then the new keys. All commands are on [the shortcuts page](shortcuts.md).
+Choose JetBrains, VS Code or Custom. Press **Change** next to any command, then the new keys. With your first change the set becomes Custom, a copy of the one you had. If the keys belonged to another command, Khana says which one has none now. All commands are on [the shortcuts page](shortcuts.md).
 
 ## Where settings are kept
 

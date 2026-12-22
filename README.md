@@ -22,6 +22,7 @@ Khana is a light desktop app for reading and reviewing the code that Claude Code
 - **Keeps many projects in one window,** as tabs you can put into groups.
 - **Reads pull requests** from GitHub and GitLab, compared with any branch you choose, without touching yours.
 - **Finds** files, symbols, text and commands with one key, using JetBrains or VS Code shortcuts.
+- **Works from the keyboard.** Every command has keys, you can change each of them, and every button tells you its own.
 - **Has the rest at hand:** a terminal for each project, error marks and go to definition from language servers, the Git history, and eight themes.
 
 | Side by side | Pull requests |
