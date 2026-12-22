@@ -783,6 +783,47 @@ fn a_pull_request_is_compared_with_the_branch_the_user_picks(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_new_version_is_offered_and_never_forced(cx: &mut TestAppContext) {
+    use super::updates::Step;
+    use crate::core::update::{Place, tests::release};
+    let data = TempDir::new().unwrap();
+    let image = data.path().join("Khana.AppImage");
+    fs::write(&image, "old").unwrap();
+    let mut screen = Screen::open(&data, cx);
+    assert!(!screen.get(|khana| khana.update_is_due()), "nobody has installed this one");
+    let place = Place::Image(image.clone());
+    screen.act(|khana, _| khana.place = Some(place));
+    assert!(screen.get(|khana| khana.update_is_due()));
+
+    // Without an answer it asks again later and says nothing.
+    screen.act(|khana, cx| khana.found_update(Err(anyhow::anyhow!("no network")), false, cx));
+    assert!(screen.get(|khana| khana.update_is_due() && khana.notice.is_none()));
+    screen.act(|khana, cx| khana.found_update(Err(anyhow::anyhow!("no network")), true, cx));
+    assert!(screen.get(|khana| khana.notice.as_ref().unwrap().contains("no network")));
+
+    screen.act(|khana, cx| khana.found_update(Ok(Some(release(b"new"))), false, cx));
+    let step = |khana: &Khana| khana.update.as_ref().map(|it| it.step);
+    assert_eq!(screen.get(step), Some(Step::Offered));
+    assert!(!screen.get(|khana| khana.update_is_due()));
+    screen.act(|khana, cx| khana.start_update(cx));
+    screen.wait("the end of the download", |khana, _| step(khana) == Some(Step::Offered));
+    assert!(screen.get(|khana| khana.notice.as_ref().unwrap().contains("still the old one")));
+    assert_eq!(fs::read_to_string(&image).unwrap(), "old");
+
+    // `Later` is kept for a day, also when Khana starts again.
+    screen.act(|khana, cx| khana.forget_update(cx));
+    drop(screen);
+    let mut screen = Screen::open(&data, cx);
+    let place = Place::Image(image);
+    screen.act(|khana, _| khana.place = Some(place));
+    assert!(!screen.get(|khana| khana.update_is_due()));
+    screen.act(|khana, _| khana.looked = Some(std::time::SystemTime::now() - Duration::from_secs(25 * 3600)));
+    assert!(screen.get(|khana| khana.update_is_due()));
+    screen.act(|khana, cx| khana.change_settings(cx, |settings| settings.updates = false));
+    assert!(!screen.get(|khana| khana.update_is_due()));
+}
+
+#[gpui::test]
 fn the_usage_names_what_needs_the_most(cx: &mut TestAppContext) {
     use super::usage::By;
     use crate::core::processes::{Group, Load};

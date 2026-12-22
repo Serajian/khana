@@ -1,35 +1,38 @@
 //! What appears over the window: news, problems and the popup that is open.
 
 use gpui::accesskit::Role;
-use gpui::{AnyElement, Context, IntoElement, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, IntoElement, Stateful, Window, div, prelude::*, px};
 
 use super::bottom::TALL;
 use super::kit::{button, note, primary, shadow, tap, theme};
 use super::{Khana, Popup, Side, ago, counted};
+use crate::theme::Theme;
+
+/// A message that lies over the window until somebody answers it.
+pub fn card(id: &'static str, t: &'static Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Status)
+        .occlude()
+        .w(px(320.))
+        .p(px(14.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .border_1()
+        .border_color(t.border)
+        .rounded(px(12.))
+        .bg(t.raised)
+        .shadow(shadow(12., 32., 0.35))
+}
 
 impl Khana {
     /// The messages in the lower corner.
     pub fn notices(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let card = |id: &'static str| {
-            div()
-                .id(id)
-                .role(Role::Status)
-                .occlude()
-                .w(px(320.))
-                .p(px(14.))
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .border_1()
-                .border_color(t.border)
-                .rounded(px(12.))
-                .bg(t.raised)
-                .shadow(shadow(12., 32., 0.35))
-        };
         let buttons = || div().flex().gap(px(8.)).justify_end();
         let problem = self.notice.clone().map(|text| {
-            card("problem").child(div().line_height(px(19.)).child(text)).child(buttons().child(
+            card("problem", t).child(div().line_height(px(19.)).child(text)).child(buttons().child(
                 button("problem-close", "Close", t).on_click(cx.listener(|this, _, _, cx| {
                     this.notice = None;
                     cx.notify();
@@ -52,7 +55,7 @@ impl Khana {
                         .text_color(t.muted)
                         .child(format!("{} to review", self.changed_files(&note.root))),
                 );
-            card("news").child(text).child(
+            card("news", t).child(text).child(
                 buttons()
                     .child(button("news-later", "Later", t).on_click(cx.listener(|this, _, _, cx| {
                         this.toast = None;
@@ -72,6 +75,7 @@ impl Khana {
             .flex_col()
             .gap(px(8.))
             .children(problem)
+            .children(self.update_card(cx))
             .children(news)
     }
 

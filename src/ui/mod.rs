@@ -19,7 +19,8 @@ mod shots;
 mod side;
 mod terminal;
 #[cfg(test)]
-mod tests;
+pub mod tests;
+mod updates;
 mod usage;
 
 use std::collections::{HashMap, HashSet};
@@ -44,10 +45,12 @@ use self::editor::Editor;
 use self::kit::{Look, UI_FONT, theme};
 use self::project::{Project, Shown, Sort};
 use self::servers::Helper;
+use self::updates::Update;
 use crate::core::document::Document;
 use crate::core::instance::First;
 use crate::core::processes::{Monitor, Sample};
 use crate::core::store;
+use crate::core::update::{self, Place};
 use crate::core::workspace::Workspace;
 use crate::keymap::{COMMANDS, Command, DOUBLE_SHIFT, Keymap, Keys};
 use crate::theme::ThemeId;
@@ -85,6 +88,8 @@ pub struct Settings {
     pub wrap: bool,
     pub fold: bool,
     pub notify: bool,
+    /// Whether to look for a newer Khana.
+    pub updates: bool,
     /// Seconds without an edit after which an agent counts as done.
     pub done_after: u64,
     pub diff: View,
@@ -99,6 +104,7 @@ impl Default for Settings {
             wrap: false,
             fold: true,
             notify: true,
+            updates: true,
             done_after: 10,
             diff: View::Unified,
             sort: Sort::Folder,
@@ -119,6 +125,8 @@ struct Session {
     dismissed: HashSet<String>,
     /// Left, top, width and height.
     window: Option<[f32; 4]>,
+    /// When Khana has asked for a newer version last.
+    looked: Option<SystemTime>,
 }
 
 impl Default for Session {
@@ -131,6 +139,7 @@ impl Default for Session {
             view: View::Unified,
             dismissed: HashSet::new(),
             window: None,
+            looked: None,
         }
     }
 }
@@ -212,6 +221,10 @@ pub struct Khana {
     projects_scroll: ScrollHandle,
     shift: Option<Instant>,
     window: Option<[f32; 4]>,
+    /// Where this Khana is installed, if it can be updated.
+    place: Option<Place>,
+    update: Option<Update>,
+    looked: Option<SystemTime>,
     saving: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -281,6 +294,9 @@ impl Khana {
             projects_scroll: ScrollHandle::new(),
             shift: None,
             window: session.window,
+            place: update::place().filter(|_| live),
+            update: None,
+            looked: session.looked,
             saving: None,
             _subscriptions,
         };
@@ -294,6 +310,7 @@ impl Khana {
         khana.wake_terminal(cx);
         if live {
             khana.look_around(cx);
+            khana.watch_updates(cx);
         }
         khana
     }
@@ -368,6 +385,7 @@ impl Khana {
             view: self.view,
             dismissed: self.dismissed.clone(),
             window: self.window,
+            looked: self.looked,
         };
         if let Err(error) = store::save(&self.data.join("session.json"), &session) {
             self.fail(format!("The session was not saved: {error:#}"), cx);

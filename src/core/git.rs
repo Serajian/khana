@@ -969,9 +969,9 @@ pub mod tests {
         let repo = fixture.repo();
         let change = repo.scan(Base::Commit).unwrap().changes.remove(0);
         // Now git gives up before it has read anything.
-        fixture.git(&["config", "filter.lfs.clean", "no-such-git-lfs clean"]);
-        fixture.git(&["config", "filter.lfs.required", "true"]);
-        fixture.write(".gitattributes", "*.png filter=lfs\n");
+        fixture.git(&["config", "filter.gone.clean", "no-such-program"]);
+        fixture.git(&["config", "filter.gone.required", "true"]);
+        fixture.write(".gitattributes", "*.png filter=gone\n");
         fixture.write("x.png", "p\0");
         fixture.write("a.bin", "v3, newer work\0");
         assert!(repo.scan(Base::Commit).is_err());

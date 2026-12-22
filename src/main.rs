@@ -32,7 +32,7 @@ fn main() {
     let mut paths = Vec::new();
     for argument in std::env::args_os().skip(1) {
         match argument.to_str() {
-            Some("--version" | "-V") => return println!("khana {}", env!("CARGO_PKG_VERSION")),
+            Some("--version" | "-V") => return println!("khana {}", core::update::VERSION),
             Some("--help" | "-h") => return println!("Usage: khana [project folder]…"),
             _ => paths.push(PathBuf::from(argument)),
         }

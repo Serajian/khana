@@ -782,6 +782,7 @@ mod tests {
     }
 
     /// `git-lfs` keeps a short text in the repository and the real content somewhere else.
+    /// Where it is installed, as on GitHub's computers, it takes the place of the scripts here.
     #[test]
     fn a_file_that_git_lfs_keeps_gets_its_content_back() {
         let store = tempfile::tempdir().unwrap();

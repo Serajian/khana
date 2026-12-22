@@ -17,5 +17,6 @@ pub mod sql;
 pub mod store;
 pub mod syntax;
 pub mod tree;
+pub mod update;
 pub mod watch;
 pub mod workspace;

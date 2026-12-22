@@ -1,0 +1,172 @@
+//! Tells about a newer Khana and installs it when the user says so.
+
+use std::time::{Duration, SystemTime};
+
+use anyhow::Result;
+use gpui::{Context, IntoElement, Window, div, prelude::*, px};
+
+use super::Khana;
+use super::kit::{button, link, primary, theme};
+use super::notices::card;
+use crate::core::update::{Release, VERSION, install, newest};
+
+const DAY: Duration = Duration::from_secs(24 * 3600);
+/// How often to look whether a day has gone by. A sleeping computer does not count along.
+const LOOK: Duration = Duration::from_secs(3600);
+
+/// A newer Khana, and how far it has come.
+pub struct Update {
+    release: Release,
+    pub step: Step,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Offered,
+    Installing,
+    /// It runs with the next start.
+    Installed,
+}
+
+impl Khana {
+    /// Asks for a newer version once a day, as long as the user lets it.
+    pub fn watch_updates(&self, cx: &mut Context<Self>) {
+        let Some(place) = self.place.clone() else { return };
+        cx.background_spawn(async move { place.clean() }).detach();
+        cx.spawn(async move |this, cx| {
+            let look = |this: &mut Self, cx: &mut Context<Self>| {
+                if this.update_is_due() {
+                    this.look_for_update(false, cx);
+                }
+            };
+            while this.update(cx, look).is_ok() {
+                cx.background_executor().timer(LOOK).await;
+            }
+        })
+        .detach();
+    }
+
+    pub fn update_is_due(&self) -> bool {
+        let long_ago = |time: SystemTime| time.elapsed().is_ok_and(|it| it >= DAY);
+        self.place.is_some()
+            && self.settings.updates
+            && self.update.is_none()
+            && self.looked.is_none_or(long_ago)
+    }
+
+    /// `asked`: the user wants to know now, so every answer is shown.
+    pub fn look_for_update(&mut self, asked: bool, cx: &mut Context<Self>) {
+        let Some(place) = self.place.clone() else { return };
+        let look = cx.background_spawn(async move { newest(&place) });
+        cx.spawn(async move |this, cx| {
+            let found = look.await;
+            this.update(cx, |this, cx| this.found_update(found, asked, cx)).ok();
+        })
+        .detach();
+    }
+
+    pub fn found_update(&mut self, found: Result<Option<Release>>, asked: bool, cx: &mut Context<Self>) {
+        let release = match found {
+            Ok(release) => release,
+            Err(error) if asked => return self.fail(format!("GitHub did not answer. {error:#}"), cx),
+            Err(error) => return eprintln!("khana: no answer about a new version: {error:#}"),
+        };
+        self.looked = Some(SystemTime::now());
+        self.remember(cx);
+        if release.is_none() && asked {
+            self.fail(format!("Khana {VERSION} is the newest version."), cx);
+        }
+        // One that is on its way or installed already stays.
+        if self.update.as_ref().is_none_or(|it| it.step == Step::Offered) {
+            self.update = release.map(|release| Update { release, step: Step::Offered });
+        }
+        cx.notify();
+    }
+
+    pub fn start_update(&mut self, cx: &mut Context<Self>) {
+        let (Some(update), Some(place)) = (&mut self.update, self.place.clone()) else { return };
+        update.step = Step::Installing;
+        let release = update.release.clone();
+        let work = cx.background_spawn(async move { install(&place, &release) });
+        cx.spawn(async move |this, cx| {
+            let done = work.await;
+            this.update(cx, |this, cx| {
+                if let Some(update) = &mut this.update {
+                    update.step = if done.is_ok() { Step::Installed } else { Step::Offered };
+                }
+                if let Err(error) = done {
+                    this.fail(
+                        format!("The update did not work, so Khana is still the old one. {error:#}"),
+                        cx,
+                    );
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn forget_update(&mut self, cx: &mut Context<Self>) {
+        self.update = None;
+        cx.notify();
+    }
+
+    fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_first(&self.roots(), window, cx, |this, _, cx| {
+            if let Some(place) = &this.place {
+                cx.set_restart_path(place.start());
+                cx.restart();
+            }
+        });
+    }
+
+    pub fn update_card(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let t = theme(cx);
+        let update = self.update.as_ref()?;
+        let version = &update.release.version;
+        let (title, about) = match update.step {
+            Step::Offered => (format!("Khana {version} is here"), format!("You have {VERSION}.")),
+            Step::Installing => (format!("Getting Khana {version}…"), "You can go on working.".into()),
+            Step::Installed => {
+                (format!("Khana {version} is installed"), "It opens with the next start of Khana.".into())
+            }
+        };
+        let page = update.release.page.clone();
+        let later = |label: &'static str| {
+            button("update-later", label, t).on_click(cx.listener(|this, _, _, cx| this.forget_update(cx)))
+        };
+        let buttons = div().flex().items_center().gap(px(8.)).justify_end();
+        let buttons = match update.step {
+            Step::Offered => Some(
+                buttons
+                    .child(
+                        link("update-news", "What is new", t)
+                            .ml(px(-8.))
+                            .on_click(move |_, _, cx| cx.open_url(&page)),
+                    )
+                    .child(div().flex_1())
+                    .child(later("Later"))
+                    .child(
+                        primary("update-start", "Update", t)
+                            .on_click(cx.listener(|this, _, _, cx| this.start_update(cx))),
+                    ),
+            ),
+            Step::Installing => None,
+            Step::Installed => Some(
+                buttons.child(later("Later")).child(
+                    primary("update-restart", "Restart", t)
+                        .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
+                ),
+            ),
+        };
+        let text = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(t.strong).child(title))
+            .child(div().text_size(px(12.)).text_color(t.muted).child(about));
+        Some(card("update", t).child(text).children(buttons))
+    }
+}

@@ -24,6 +24,7 @@ use super::tests::program;
 use super::{Khana, Note, Popup, Side, prepare};
 use crate::core::processes::{Group, Load};
 use crate::core::pty::tests::screen;
+use crate::core::update::{Place, tests::release};
 use crate::icons::Assets;
 use crate::keymap::Keymap;
 use crate::theme::ThemeId;
@@ -273,11 +274,17 @@ fn shots() {
         khana.close_popup(window, cx);
         khana.show_side(Some(Side::Project), cx);
         khana.settings_open = true;
+        khana.place = Some(Place::App("/Applications/Khana.app".into()));
         cx.notify();
     });
     studio.shot("settings");
     studio.act(|khana, _, cx| {
         khana.settings_open = false;
+        khana.found_update(Ok(Some(release(b""))), false, cx);
+    });
+    studio.shot("update");
+    studio.act(|khana, _, cx| {
+        khana.forget_update(cx);
         khana.popup = Some(Popup::Bell);
         cx.notify();
     });

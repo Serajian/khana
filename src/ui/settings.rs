@@ -7,6 +7,7 @@ use super::code::View;
 use super::kit::{checkbox, heading, icon_button, link, ring, segments, select, tap, theme};
 use super::menu::{Item, item};
 use super::{Khana, Settings};
+use crate::core::update::VERSION;
 use crate::icons::Icon;
 use crate::keymap::{COMMANDS, Command, Keymap};
 use crate::theme::ThemeId;
@@ -116,6 +117,28 @@ impl Khana {
                 settings.notify = !settings.notify
             }),
         ];
+        let updates = section()
+            .gap(px(2.))
+            .child(heading("Updates", t))
+            .when(self.place.is_some(), |it| {
+                it.child(toggle("Look for a new version once a day", now.updates, |settings| {
+                    settings.updates = !settings.updates
+                }))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .min_h(px(36.))
+                    .child(format!("Khana {VERSION}"))
+                    .when(self.place.is_some(), |it| {
+                        it.child(
+                            link("check-now", "Check now", t)
+                                .on_click(cx.listener(|this, _, _, cx| this.look_for_update(true, cx))),
+                        )
+                    }),
+            );
         let after = now.done_after;
         let quiet = div()
             .flex()
@@ -287,6 +310,7 @@ impl Khana {
                         .child(segments("diff", 34., true, diffs, t)),
                 )
                 .child(section().gap(px(2.)).child(heading("Review", t)).children(toggles).child(quiet))
+                .child(updates)
                 .child(
                     section()
                         .child(heading("Keymap", t))

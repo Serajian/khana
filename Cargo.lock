@@ -2991,6 +2991,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "sysinfo 0.40.5",
  "tempfile",
  "tree-sitter",

@@ -1,4 +1,5 @@
 # A pushed tag like v0.1.0 builds the apps and puts them into a draft release.
+# Every installed Khana offers the release from the moment it is published.
 # Started by hand it only builds them.
 name: Release
 
@@ -15,8 +16,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: macos-latest, tool: macos }
           # The oldest system, so that the app also starts on older ones.
           - { os: ubuntu-22.04, tool: x86_64 }
           - { os: ubuntu-22.04-arm, tool: aarch64 }
@@ -29,8 +29,9 @@ jobs:
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - if: runner.os == 'macOS'
         run: |
-          rustup target add ${{ matrix.target }}
-          packaging/macos.sh ${{ matrix.target }}
+          rustup target add x86_64-apple-darwin
+          packaging/macos.sh aarch64-apple-darwin
+          packaging/macos.sh x86_64-apple-darwin
       - if: runner.os == 'Linux'
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
@@ -42,7 +43,7 @@ jobs:
           packaging/linux.sh
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.target || matrix.tool }}
+          name: ${{ matrix.tool }}
           path: |
             dist/*.zip
             dist/*.tar.gz
