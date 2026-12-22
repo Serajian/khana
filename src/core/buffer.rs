@@ -123,6 +123,25 @@ impl Buffer {
         }
     }
 
+    /// Makes this the text. The cursor stays at the same words when they are still there.
+    pub fn renew(&mut self, text: &str) {
+        let same = |one: &mut dyn Iterator<Item = (char, char)>| -> usize {
+            one.take_while(|it| it.0 == it.1).map(|it| it.0.len_utf8()).sum()
+        };
+        let start = same(&mut self.text.chars().zip(text.chars()));
+        let end = same(&mut self.text[start..].chars().rev().zip(text[start..].chars().rev()));
+        let old = start..self.text.len() - end;
+        let new = &text[start..text.len() - end];
+        let moved = |at: usize| match at {
+            _ if at <= old.start => at,
+            _ if at >= old.end => at + new.len() - old.len(),
+            _ => old.start + new.len(),
+        };
+        let (cursor, anchor) = (moved(self.cursor), moved(self.anchor));
+        self.replace(old, new);
+        (self.cursor, self.anchor) = (cursor, anchor);
+    }
+
     /// Deletes the selection, or everything up to where `to` leads.
     pub fn delete(&mut self, to: Move) {
         let range = if self.selection().is_empty() {
@@ -429,5 +448,20 @@ mod tests {
         let shown = Shown::new("a\u{202e}b\r\0");
         assert_eq!(shown.text, "a▯b  ");
         assert_eq!(shown.to_shown(4), 4);
+    }
+
+    #[test]
+    fn a_new_text_keeps_the_cursor_at_its_words() {
+        assert_eq!(after("one\ntw|o\n", |it| it.renew("zero\none\ntwo\n")), "zero\none\ntw|o\n");
+        assert_eq!(after("on|e\ntwo\n", |it| it.renew("one\ntwo\nthree\n")), "on|e\ntwo\nthree\n");
+        assert_eq!(after("aa|a", |it| it.renew("aa")), "aa|");
+        assert_eq!(after("é^x|é", |it| it.renew("éyé")), "é^y|é");
+        let undone = after("one\ntw|o\n", |it| {
+            it.insert("!");
+            it.renew("zero\none\ntw!o\n");
+            it.undo();
+            it.undo();
+        });
+        assert_eq!(undone, "one\ntw|o\n");
     }
 }

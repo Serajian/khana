@@ -90,8 +90,8 @@ impl Khana {
         cx: &mut Context<Self>,
         act: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if self.keeps_edit(roots, cx) {
-            return self.ask_to_save(cx);
+        if self.editing.as_ref().is_some_and(|it| roots.contains(&it.root)) && !self.save_edit(cx) {
+            return;
         }
         let busy = roots.iter().filter(|root| {
             let terminal = self.projects.get(*root).and_then(|project| project.terminal.as_ref());

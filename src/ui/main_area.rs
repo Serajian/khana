@@ -126,15 +126,18 @@ impl Khana {
         let project = self.current()?;
         let path = project.shown.file.as_ref()?;
         let document = project.open_document();
-        let editing = self.editing_here().is_some();
-        let change = project.change(path).filter(|_| !editing);
+        let editing = self.editing_here();
+        let waits = editing.is_some_and(|editing| editing.waits(cx));
+        let editing = editing.is_some();
+        let change = project.change(path);
         let keys = &self.settings.keys;
         let crumb = match change.and_then(|change| change.from.as_ref()) {
             Some(from) => format!("{from}  →  {path}"),
             None => path.clone(),
         };
         let story = match change {
-            _ if editing => "Editing".to_string(),
+            _ if waits => "Editing, not saved yet".to_string(),
+            _ if editing => "Editing, saved".into(),
             Some(change) => project.story(change),
             None if !project.ready || document.is_none() => String::new(),
             None if !project.has_git() => "No Git".into(),
@@ -147,7 +150,7 @@ impl Khana {
                 .child(div().text_color(t.added).child(format!("+{}", change.added)))
                 .child(div().text_color(t.removed).child(format!("−{}", change.removed)))
         });
-        let review = change.map(|_| {
+        let review = change.filter(|_| !editing).map(|_| {
             let viewed = project.viewed(path) == Viewed::Yes;
             let count = document.map_or(0, |document| document.hunks.len());
             let at = self.code.read(cx).hunk;
@@ -282,11 +285,12 @@ impl Khana {
                             .child(
                                 button("edit-cancel", "Cancel", t)
                                     .text_color(t.text)
+                                    .tooltip(tip("Put back the text from before this edit"))
                                     .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
                             )
                             .child(
-                                primary("edit-save", "Save", t)
-                                    .on_click(cx.listener(|this, _, _, cx| this.save_edit(cx))),
+                                primary("edit-done", "Done", t)
+                                    .on_click(cx.listener(|this, _, _, cx| this.finish_edit(cx))),
                             ),
                     )
                 }),

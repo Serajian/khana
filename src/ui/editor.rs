@@ -109,6 +109,18 @@ impl Editor {
         cx.notify();
     }
 
+    /// Takes a text that somebody else has written. The cursor stays at its words.
+    pub fn renew(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.marked = None;
+        self.buffer.renew(text);
+        cx.notify();
+    }
+
+    /// The line of the cursor.
+    pub fn line(&self) -> usize {
+        self.buffer.line_of(self.buffer.cursor)
+    }
+
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.buffer.select(0..self.buffer.text().len());
         cx.notify();
