@@ -39,6 +39,8 @@ The `.tar.gz` holds the same program with an icon and a menu entry. Unpack it in
 tar -xzf khana-*.tar.gz --strip-components=1 -C ~/.local
 ```
 
+It uses the libraries of your system. If it says that `libxkbcommon-x11.so.0` is missing, install the package `libxkbcommon-x11-0` on Debian and Ubuntu, or `libxkbcommon-x11` on Fedora and Arch.
+
 Khana draws with the graphics card and needs a Vulkan or OpenGL driver, which desktop systems already have.
 
 If the window stays black, the Vulkan driver is the likely cause. This makes Khana use OpenGL instead:
