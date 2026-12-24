@@ -28,6 +28,21 @@ impl log::Log for Complaints {
     fn flush(&self) {}
 }
 
+/// Without a graphics card gpui prefers a software Vulkan, and that of Ubuntu 22.04 leaves the window
+/// black. This hides it, so that gpui takes OpenGL. A driver that the user has chosen stays.
+// shortcut: programs in Khana's terminal do not find a software Vulkan either, until gpui lets us choose.
+#[cfg(target_os = "linux")]
+fn avoid_software_vulkan() {
+    let card = std::fs::read_dir("/dev/dri").is_ok_and(|mut files| {
+        files.any(|file| file.is_ok_and(|it| it.file_name().as_encoded_bytes().starts_with(b"renderD")))
+    });
+    let chosen = ["VK_ICD_FILENAMES", "VK_DRIVER_FILES"].iter().any(|name| std::env::var_os(name).is_some());
+    if !card && !chosen {
+        // SAFETY: main calls this before it starts any thread.
+        unsafe { std::env::set_var("VK_ICD_FILENAMES", "/none") };
+    }
+}
+
 fn main() {
     let mut paths = Vec::new();
     for argument in std::env::args_os().skip(1) {
@@ -42,6 +57,8 @@ fn main() {
     if log::set_logger(&Complaints).is_ok() {
         log::set_max_level(level.unwrap_or(log::LevelFilter::Error));
     }
+    #[cfg(target_os = "linux")]
+    avoid_software_vulkan();
     let first = match core::instance::first(&core::store::folder(), &paths) {
         Ok(None) => return,
         Ok(first) => first,

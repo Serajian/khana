@@ -42,6 +42,8 @@ jobs:
           curl -fsSL -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.tool }}.AppImage
           sudo install /tmp/appimagetool /usr/local/bin/appimagetool
           packaging/linux.sh
+          sudo apt-get install -qy --no-install-recommends xvfb xauth imagemagick libegl1 libgl1-mesa-dri mesa-vulkan-drivers
+          packaging/try-linux.sh dist/*.AppImage
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.tool }}
