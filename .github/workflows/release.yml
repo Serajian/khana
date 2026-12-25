@@ -16,7 +16,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: macos-latest, tool: macos }
+          # Not macos-latest: GitHub often has no free machine with Apple silicon.
+          - { os: macos-26-intel, tool: macos }
           # The oldest system, so that the app also starts on older ones.
           - { os: ubuntu-22.04, tool: x86_64 }
           - { os: ubuntu-22.04-arm, tool: aarch64 }
@@ -30,7 +31,7 @@ jobs:
       - if: runner.os == 'macOS'
         run: |
           pipx install dmgbuild==2.0.0
-          rustup target add x86_64-apple-darwin
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
           packaging/macos.sh aarch64-apple-darwin
           packaging/macos.sh x86_64-apple-darwin
       - if: runner.os == 'Linux'
