@@ -23,7 +23,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-22.04]
+        # Not macos-latest: GitHub often has no free machine with Apple silicon.
+        os: [macos-26-intel, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
