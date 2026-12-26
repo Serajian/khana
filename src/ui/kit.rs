@@ -218,6 +218,24 @@ pub fn checkbox(
     on: bool,
     t: &'static Theme,
 ) -> Stateful<gpui::Div> {
+    box_to_tick(id.into(), label.into(), on, t)
+        .border_color(if on { t.accent } else { t.muted })
+        .when(on, |it| it.bg(t.accent).child(icon(Icon::Check).text_color(t.on_accent)))
+}
+
+/// A checkbox for lists where most rows end up ticked: only the tick stays, without the box.
+pub fn quiet_checkbox(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    t: &'static Theme,
+) -> Stateful<gpui::Div> {
+    box_to_tick(id.into(), label.into(), on, t)
+        .border_color(if on { gpui::Rgba::default() } else { t.muted })
+        .when(on, |it| it.child(icon(Icon::Check).text_color(t.added)))
+}
+
+fn box_to_tick(id: ElementId, label: SharedString, on: bool, t: &'static Theme) -> Stateful<gpui::Div> {
     tap(id, label, t)
         .role(Role::CheckBox)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
@@ -226,8 +244,6 @@ pub fn checkbox(
         .justify_center()
         .rounded(px(4.))
         .border_1()
-        .border_color(if on { t.accent } else { t.muted })
-        .when(on, |it| it.bg(t.accent).child(icon(Icon::Check).text_color(t.on_accent)))
 }
 
 /// A field that opens a list of choices.

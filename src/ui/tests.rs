@@ -1272,6 +1272,153 @@ fn the_list_of_changes_works_with_the_arrow_keys(cx: &mut TestAppContext) {
     assert!(screen.get(|khana| khana.editing_here().is_some()));
 }
 
+/// The rows of the list of changes, with `>` for a closed folder and `v` for an open one.
+fn rows(screen: &Screen) -> Vec<String> {
+    screen.get(|khana| {
+        let rows = khana.current().unwrap().rows(khana.settings.sort);
+        let mark = |open| match open {
+            Some(true) => "v ",
+            Some(false) => "> ",
+            None => "",
+        };
+        rows.iter().map(|row| format!("{}{}", mark(row.open), row.name())).collect()
+    })
+}
+
+fn changes_in_folders() -> Fixture {
+    let paths = ["core/db/pg/store.go", "core/user/name.go", "core/user/age.go", "docs/use.md", "a.go"];
+    let project = Fixture::with(&paths.map(|path| (path, "one\n")));
+    paths.iter().for_each(|path| project.write(path, "two\n"));
+    project
+}
+
+#[gpui::test]
+fn the_changes_are_a_tree_of_folders(cx: &mut TestAppContext) {
+    let (project, data) = (changes_in_folders(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    let all = ["v core", "v db/pg", "store.go", "v user", "age.go", "name.go", "v docs", "use.md", "a.go"];
+    assert_eq!(rows(&screen), all);
+    let files = ["core/db/pg/store.go", "core/user/age.go", "core/user/name.go", "docs/use.md", "a.go"];
+    // The first file in front, the arrow keys and the next change have the order of the tree.
+    assert_eq!(screen.file().as_deref(), Some(files[0]));
+    screen.run(Command::Changes);
+    for key in ["down", "f7"] {
+        screen.keys("home");
+        for (at, file) in files.iter().enumerate() {
+            assert_eq!(screen.file().as_deref(), Some(*file), "{key} {at}");
+            screen.keys(key);
+        }
+    }
+    let sum = |screen: &Screen, folder: &str| screen.get(|khana| khana.current().unwrap().seen_in(folder));
+    assert_eq!((sum(&screen, "core"), sum(&screen, "core/user")), ((0, 3), (0, 2)));
+    screen.act(|khana, cx| khana.set_viewed("core/user/age.go", true, cx));
+    assert_eq!(
+        (sum(&screen, "core"), sum(&screen, "core/user"), sum(&screen, "docs")),
+        ((1, 3), (1, 2), (0, 1))
+    );
+    // By time there are only files.
+    screen.run(Command::Sort);
+    assert!(screen.get(|khana| khana.current().unwrap().rows(khana.settings.sort).len()) == files.len());
+}
+
+#[gpui::test]
+fn the_folders_of_the_changes_open_and_close_with_the_keys(cx: &mut TestAppContext) {
+    let (project, data) = (changes_in_folders(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.act(|khana, _| khana.side = None);
+    screen.run(Command::Changes);
+    screen.keys("down down");
+    let shows = |screen: &Screen, file: &str| assert_eq!(screen.file().as_deref(), Some(file));
+    shows(&screen, "core/user/name.go");
+    // The first press goes to the folder, the second one closes it.
+    screen.keys("left");
+    assert_eq!(rows(&screen).len(), 9);
+    screen.keys("left");
+    assert_eq!(rows(&screen), ["v core", "v db/pg", "store.go", "> user", "v docs", "use.md", "a.go"]);
+    shows(&screen, "core/user/name.go");
+    // The arrows stop at a closed folder, because it hides changes, and pass an open one.
+    screen.keys("up");
+    shows(&screen, "core/db/pg/store.go");
+    screen.keys("down down");
+    shows(&screen, "docs/use.md");
+    screen.keys("up right");
+    assert_eq!(rows(&screen).len(), 9);
+    screen.keys("right");
+    shows(&screen, "core/user/age.go");
+    // A space on a folder closes it and ticks nothing.
+    screen.keys("left space");
+    assert_eq!(rows(&screen).len(), 7);
+    assert_eq!(screen.get(|khana| khana.current().unwrap().seen_in("core")), (0, 3));
+    // The next change is never one that nobody sees.
+    screen.keys("up f7");
+    shows(&screen, "core/user/age.go");
+    assert_eq!(rows(&screen).len(), 9);
+    // Back at the list, the keys start at the file in front.
+    screen.keys("left");
+    screen.act(|khana, _| khana.side = None);
+    screen.run(Command::Changes);
+    screen.keys("down");
+    shows(&screen, "core/user/name.go");
+}
+
+#[gpui::test]
+fn a_closed_folder_is_open_when_new_changes_come(cx: &mut TestAppContext) {
+    let (project, data) = (changes_in_folders(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.act(|khana, cx| khana.pick("a.go", None, cx));
+    screen.act(|khana, cx| khana.turn_folder("docs", cx));
+    assert!(rows(&screen).contains(&"> docs".to_string()));
+    screen.edit(&project, "docs/more.md", "new\n");
+    assert!(rows(&screen).contains(&"> docs".to_string()), "it stays closed while it has changes");
+    project.remove("docs/more.md");
+    screen.edit(&project, "docs/use.md", "one\n");
+    assert!(!rows(&screen).iter().any(|row| row.contains("docs")));
+    screen.edit(&project, "docs/use.md", "three\n");
+    assert!(rows(&screen).contains(&"v docs".to_string()));
+}
+
+#[gpui::test]
+fn the_menu_of_a_change_offers_only_what_works(cx: &mut TestAppContext) {
+    let (project, data) = (changes_in_folders(), TempDir::new().unwrap());
+    std::fs::remove_dir_all(root(&project).join("docs")).unwrap();
+    project.write("ui/kit/box.go", "new\n");
+    project.write("ui/side.go", "new\n");
+    let screen = Screen::with(&[&project], &data, cx);
+    let show = if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in file manager" };
+    let offers = |path: &str, labels: &[&str]| {
+        let items = screen.get(|khana| khana.file_items(path));
+        let items: Vec<_> = items.iter().map(|item| item.label.to_string()).collect();
+        assert_eq!(items, labels, "{path}");
+    };
+    offers("core/user/age.go", &["Edit", "Mark as viewed", "Copy path", show]);
+    // The Project panel does not show this folder yet.
+    offers("ui/kit", &["Copy path", show]);
+    // An agent deleted this folder with its file.
+    offers("docs", &["Copy path"]);
+    offers("docs/use.md", &["Mark as viewed", "Copy path"]);
+}
+
+#[gpui::test]
+fn both_trees_scroll_to_the_file_in_front(cx: &mut TestAppContext) {
+    let (project, data) = (Fixture::with(&[("a.go", "a\n")]), TempDir::new().unwrap());
+    (10..90).for_each(|at| project.write(&format!("many/{at}.go"), "new\n"));
+    let mut screen = Screen::with(&[&project], &data, cx);
+    let above = |screen: &Screen, changes: bool| {
+        screen.get(|khana| {
+            let list = if changes { &khana.changes_scroll } else { &khana.tree_scroll };
+            f32::from(-list.0.borrow().base_handle.offset().y)
+        })
+    };
+    screen.run(Command::Changes);
+    assert_eq!(above(&screen, true), 0.);
+    // The change before the first one is the last one.
+    screen.keys("shift-f7");
+    assert_eq!(screen.file().as_deref(), Some("many/89.go"));
+    assert!(above(&screen, true) > 1000., "{}", above(&screen, true));
+    screen.run(Command::Project);
+    assert!(above(&screen, false) > 1000., "{}", above(&screen, false));
+}
+
 #[gpui::test]
 fn the_changes_get_the_focus_first_and_close_after_that(cx: &mut TestAppContext) {
     let (project, data) = (two_changes(), TempDir::new().unwrap());

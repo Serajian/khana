@@ -471,6 +471,7 @@ impl Khana {
     pub fn show_side(&mut self, side: Option<Side>, cx: &mut Context<Self>) {
         self.last_side = self.side.unwrap_or(self.last_side);
         self.side = side;
+        self.tree_follow = true;
         self.read_history(cx);
         self.read_pulls(cx);
         self.remember(cx);

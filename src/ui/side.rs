@@ -10,14 +10,16 @@ use gpui::{
 
 use super::bottom::Bottom;
 use super::kit::{
-    button, checkbox, icon, icon_button, line, not_yet, note, primary, segments, select, tap, theme, tip,
+    button, checkbox, icon, icon_button, line, not_yet, note, primary, quiet_checkbox, segments, select, tap,
+    theme, tip,
 };
 use super::menu::{Item, item};
 use super::project::{Project, Sort};
 use super::{Act, Command, Khana, Side, counted};
-use crate::core::git::{Base, Change, Status};
+use crate::core::git::{Base, Status};
 use crate::core::review::Viewed;
 use crate::core::syntax::{Symbol, SymbolKind};
+use crate::core::tree::Node;
 use crate::icons::Icon;
 use crate::theme::Theme;
 use crate::ui::code::Want;
@@ -51,6 +53,18 @@ pub fn folder_name(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |it| it.0)
 }
 
+/// The last folders of a path that leave room for a name behind them. They say more than the first
+/// ones, which many paths share.
+fn tail(path: &str) -> String {
+    let mut rest = path;
+    while rest.len() > 15
+        && let Some((_, below)) = rest.split_once('/')
+    {
+        rest = below;
+    }
+    if rest == path { path.into() } else { format!("…/{rest}") }
+}
+
 /// Two letters for the kind of a file.
 fn badge(name: &str, t: &Theme) -> (&'static str, gpui::Rgba) {
     let end = name.rsplit('.').next().unwrap_or("");
@@ -79,6 +93,25 @@ fn badge(name: &str, t: &Theme) -> (&'static str, gpui::Rgba) {
         (_, "md" | "markdown") => ("MD", t.muted),
         _ => ("··", t.muted),
     }
+}
+
+/// The kind of a file in front of its name.
+fn kind_of(name: &str, t: &Theme) -> gpui::Div {
+    let (letters, color) = badge(name, t);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(20.))
+        .h(px(15.))
+        .border_1()
+        .border_color(color)
+        .rounded(px(3.))
+        .text_color(color)
+        .text_size(px(9.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(letters)
 }
 
 impl Khana {
@@ -277,24 +310,7 @@ impl Khana {
         let gone = node.status == Some(Status::Deleted);
         let shape = match node.open {
             Some(_) => icon(Icon::Folder).text_color(t.muted).into_any_element(),
-            None => {
-                let (letters, color) = badge(&name, t);
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .w(px(20.))
-                    .h(px(15.))
-                    .border_1()
-                    .border_color(color)
-                    .rounded(px(3.))
-                    .text_color(color)
-                    .text_size(px(9.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(letters)
-                    .into_any_element()
-            }
+            None => kind_of(&name, t).into_any_element(),
         };
         let arrow =
             node.open.map(|open| icon(if open { Icon::Opened } else { Icon::Closed }).text_color(t.muted));
@@ -438,10 +454,9 @@ impl Khana {
             self.settings_view_diff();
             self.show_view(cx);
         }
-        let Some(project) = self.current() else { return };
-        let mut changes = project.changes(self.settings.sort).into_iter();
-        if let Some(at) = changes.position(|change| Some(&change.path) == project.shown.file.as_ref()) {
-            self.changes_scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        // The keys may have left the file for a folder, or for another row of the file tree.
+        if let Some(project) = self.current_mut() {
+            project.focus = project.shown.file.clone().unwrap_or_default();
         }
     }
 
@@ -452,14 +467,26 @@ impl Khana {
         }
         let sort = self.settings.sort;
         let Some(project) = self.current() else { return };
-        let changes = project.changes(sort);
-        let Some(last) = changes.len().checked_sub(1) else { return };
-        let at = changes.iter().position(|change| Some(&change.path) == project.shown.file.as_ref());
+        let rows = project.rows(sort);
+        let Some(last) = rows.len().checked_sub(1) else { return };
+        let at = project.row_in_front(&rows);
+        let open = at.and_then(|at| rows[at].open);
+        // Every press shows a file. Only a closed folder is a stop, because it hides some.
+        let stop = |at: &usize| rows[*at].open != Some(true);
         let to = match (event.keystroke.key.as_str(), at) {
-            ("down", Some(at)) => (at + 1).min(last),
-            ("up", Some(at)) => at.saturating_sub(1),
-            ("down" | "up" | "home", _) => 0,
+            ("down", Some(at)) => (at + 1..=last).find(stop).unwrap_or(at),
+            ("right", Some(at)) if open == Some(true) => (at + 1..=last).find(stop).unwrap_or(at),
+            ("up", Some(at)) => (0..at).rev().find(stop).unwrap_or(at),
+            ("down" | "up" | "home", _) => (0..=last).find(stop).unwrap_or(0),
             ("end", _) => last,
+            ("left", Some(at)) if open != Some(true) && rows[at].depth > 0 => {
+                rows.iter().position(|row| row.path == rows[at].parent()).unwrap_or(at)
+            }
+            ("left" | "right" | "enter" | "space", Some(at)) if open.is_some() => {
+                let folder = rows[at].path.clone();
+                self.turn_folder(&folder, cx);
+                return cx.stop_propagation();
+            }
             ("space", Some(_)) => {
                 self.run(Command::Viewed, window, cx);
                 return cx.stop_propagation();
@@ -470,10 +497,14 @@ impl Khana {
             }
             _ => return,
         };
-        let path = changes[to].path.clone();
-        self.changes_scroll.scroll_to_item(to, ScrollStrategy::Nearest);
-        self.pick_change(&path, cx);
+        let (path, folder) = (rows[to].path.clone(), rows[to].open.is_some());
+        self.tree_follow = true;
+        match self.current_mut() {
+            Some(project) if folder => project.focus = path,
+            _ => self.pick_change(&path, cx),
+        }
         cx.stop_propagation();
+        cx.notify();
     }
 
     /// Shows what has changed in a file.
@@ -493,8 +524,9 @@ impl Khana {
         ]
     }
 
-    fn changes(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn changes(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = theme(cx);
+        let follow = std::mem::take(&mut self.tree_follow);
         let project = self.current()?;
         if let Some(error) = &project.error {
             return Some(
@@ -527,7 +559,7 @@ impl Khana {
             (label.into(), sort == it, press, Some(self.hint(about, Command::Sort)))
         };
         let sorts = [
-            order("Folder", "Files of one folder together", Sort::Folder),
+            order("Folder", "Files in their folders", Sort::Folder),
             order("Time", "The newest edit first", Sort::Time),
         ];
         let top = div()
@@ -589,7 +621,11 @@ impl Khana {
                             .child(div().h_full().w(gpui::relative(share)).rounded(px(2.)).bg(t.added)),
                     ),
             );
-        let count = changes.len();
+        let rows = project.rows(sort);
+        let count = rows.len();
+        if let Some(at) = project.row_in_front(&rows).filter(|_| follow) {
+            self.changes_scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        }
         // Only the rows on screen are made, because an agent can change thousands of files.
         let focused = self.changes_focus.is_focused(window);
         let list = uniform_list(
@@ -597,13 +633,11 @@ impl Khana {
             count,
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 let Some(project) = this.current() else { return Vec::new() };
-                let changes = project.changes(this.settings.sort);
-                let shown = changes.get(range.clone()).unwrap_or_default();
-                shown
-                    .iter()
-                    .zip(range)
-                    .map(|(change, at)| this.change_row(project, change, at, focused, cx))
-                    .collect()
+                let rows = project.rows(sort);
+                let front = project.row_in_front(&rows).filter(|_| focused);
+                let shown = rows.get(range.clone()).unwrap_or_default();
+                let row = |(row, at)| this.change_row(project, row, at, front == Some(at), cx);
+                shown.iter().zip(range).filter_map(row).collect()
             }),
         );
         let empty = match listing.scan.pending {
@@ -616,6 +650,7 @@ impl Khana {
         Some(
             div()
                 .id("changed-files")
+                .when(sort == Sort::Folder, |it| it.role(Role::Tree).aria_label("Changed files"))
                 .track_focus(&self.changes_focus)
                 .on_key_down(cx.listener(Self::changes_key))
                 .flex_1()
@@ -632,35 +667,120 @@ impl Khana {
         )
     }
 
-    fn change_row(
+    /// A folder of the changes.
+    fn folder_row(
         &self,
         project: &Project,
-        change: &Change,
+        row: &Node,
         at: usize,
-        focused: bool,
+        open: bool,
+        front: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
+        let (seen, all) = project.seen_in(&row.path);
+        let about = format!("{}: {seen} of {} viewed", row.path, counted(all, "file", "files"));
+        let (above, name) =
+            row.name().rsplit_once('/').map_or(("", row.name()), |(above, name)| (above, name));
+        let above = (!above.is_empty())
+            .then(|| line(format!("{}/", tail(above))).text_ellipsis_start().text_color(t.muted));
+        let (path, menu) = (row.path.clone(), row.path.clone());
+        let row = div()
+            .id(("folder", at))
+            .role(Role::TreeItem)
+            .aria_label(about.clone())
+            .aria_level(row.depth + 1)
+            .aria_expanded(open)
+            .tooltip(tip(about))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(28.))
+            .pr(px(8.))
+            .pl(px(8. + row.depth as f32 * 14.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(if front { t.accent } else { gpui::Rgba::default() })
+            .cursor_pointer()
+            .hover(|style| style.bg(t.sel))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.changes_focus, cx);
+                this.turn_folder(&path, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    let items = this.file_items(&menu);
+                    this.open_menu(event.position, items, window, cx);
+                }),
+            )
+            .child(icon(if open { Icon::Opened } else { Icon::Closed }).text_color(t.muted))
+            .child(icon(Icon::Folder).text_color(t.muted))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .children(above)
+                    .child(line(name.to_string()).flex_none().max_w_full()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .text_color(if seen == all { t.added } else { t.muted })
+                    .child(format!("{seen}/{all}")),
+            );
+        div().h(px(TREE_ROW)).w_full().child(row).into_any_element()
+    }
+
+    /// A row of the list of changes. By time it says in which folder a file is, and in the tree the
+    /// rows above it do.
+    fn change_row(
+        &self,
+        project: &Project,
+        row: &Node,
+        at: usize,
+        front: bool,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if let Some(open) = row.open {
+            return Some(self.folder_row(project, row, at, open, front, cx));
+        }
+        let t = theme(cx);
+        let tree = self.settings.sort == Sort::Folder;
+        let change = project.change(&row.path)?;
         let path = &change.path;
         let on = project.shown.file.as_ref() == Some(path);
         let viewed = project.viewed(path);
-        let (below, color) = match (viewed, &change.from) {
-            (Viewed::Again, _) => ("Changed again".to_string(), t.modified),
-            (_, Some(from)) => (format!("was {from}"), t.muted),
-            _ => (folder_name(path).to_string(), t.muted),
-        };
-        let name = file_name(path).to_string();
+        let seen = viewed == Viewed::Yes;
+        let name = row.name().to_string();
         let (tick, pick, menu) = (path.clone(), path.clone(), path.clone());
-        let mark = if viewed == Viewed::Yes { "Mark as not viewed" } else { "Mark as viewed" };
+        let mark = if seen { "Mark as not viewed" } else { "Mark as viewed" };
         let mark = if on { self.hint(mark, Command::Viewed) } else { mark.into() };
-        let counts = div()
-            .flex()
-            .flex_none()
-            .gap(px(5.))
-            .text_size(px(11.5))
-            .font_weight(gpui::FontWeight::NORMAL)
-            .child(div().text_color(t.added).child(format!("+{}", change.added)))
-            .child(div().text_color(t.removed).child(format!("−{}", change.removed)));
+        let (id, label) = (("viewed", at), format!("Viewed: {name}"));
+        let check = if tree { quiet_checkbox(id, label, seen, t) } else { checkbox(id, label, seen, t) };
+        let check = check
+            .tooltip(tip(mark))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_viewed(&tick, !seen, cx)));
+        let press = tap(("change", at), name.clone(), t)
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap(px(if tree { 6. } else { 8. }))
+            .text_color(match () {
+                _ if seen && tree => t.faint,
+                _ if seen => t.muted,
+                _ if tree && !on => t.text,
+                _ => t.strong,
+            })
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                window.focus(&this.changes_focus, cx);
+                match event.click_count() {
+                    2 => this.edit_file(&pick, window, cx),
+                    _ => this.pick_change(&pick, cx),
+                }
+            }));
         let letter = div()
             .w(px(12.))
             .flex_none()
@@ -669,16 +789,16 @@ impl Khana {
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(status_color(change.status, t))
             .child(status_letter(change.status));
-        div()
+        let gone = change.status == Status::Deleted;
+        let shell = div()
             .flex()
             .items_center()
             .w_full()
-            .h(px(46.))
             .gap(px(8.))
             .px(px(8.))
             .rounded(px(6.))
             .border_1()
-            .border_color(if on && focused { t.accent } else { gpui::Rgba::default() })
+            .border_color(if front { t.accent } else { gpui::Rgba::default() })
             .when(on, |it| it.bg(t.sel))
             .when(!on, |it| it.hover(|style| style.bg(t.sel)))
             .on_mouse_down(
@@ -687,49 +807,59 @@ impl Khana {
                     let items = this.file_items(&menu);
                     this.open_menu(event.position, items, window, cx);
                 }),
-            )
-            .child(
-                checkbox(("viewed", at), format!("Viewed: {name}"), viewed == Viewed::Yes, t)
-                    .tooltip(tip(mark))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_viewed(&tick, viewed != Viewed::Yes, cx);
-                    })),
-            )
-            .child(
-                tap(("change", at), name.clone(), t)
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .gap(px(8.))
-                    .text_color(if viewed == Viewed::Yes { t.muted } else { t.strong })
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        window.focus(&this.changes_focus, cx);
-                        match event.click_count() {
-                            2 => this.edit_file(&pick, window, cx),
-                            _ => this.pick_change(&pick, cx),
-                        }
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .line_height(relative(1.3))
-                            .gap(px(2.))
-                            .child(
-                                line(name)
-                                    .max_w_full()
-                                    .when(change.status == Status::Deleted, |it| it.line_through()),
-                            )
-                            .when(!below.is_empty(), |it| {
-                                it.child(line(below).max_w_full().text_size(px(11.)).text_color(color))
-                            }),
-                    )
-                    .child(counts)
-                    .child(letter),
-            )
-            .into_any_element()
+            );
+        if tree {
+            let again = (viewed == Viewed::Again)
+                .then(|| div().flex_none().text_size(px(11.)).text_color(t.modified).child("Again"));
+            let was = change.from.as_ref().map(|from| format!(", was {from}")).unwrap_or_default();
+            let since = if again.is_some() { ", changed again after you viewed it" } else { "" };
+            let row = shell
+                .id(("file", at))
+                .role(Role::TreeItem)
+                .aria_label(name.clone())
+                .aria_level(row.depth + 1)
+                .aria_selected(on)
+                .h(px(28.))
+                .gap(px(6.))
+                .pl(px(8. + row.depth as f32 * 14.))
+                .child(
+                    press
+                        .tooltip(tip(format!("{path}{was}{since}")))
+                        .child(div().w(px(10.)).flex_none())
+                        .child(kind_of(&name, t))
+                        .child(line(name).flex_1().when(gone, |it| it.line_through()))
+                        .children(again)
+                        .child(letter),
+                )
+                .child(check);
+            return Some(div().h(px(TREE_ROW)).w_full().child(row).into_any_element());
+        }
+        let (below, color) = match (viewed, &change.from) {
+            (Viewed::Again, _) => ("Changed again".to_string(), t.modified),
+            (_, Some(from)) => (format!("was {from}"), t.muted),
+            _ => (folder_name(path).to_string(), t.muted),
+        };
+        let counts = div()
+            .flex()
+            .flex_none()
+            .gap(px(5.))
+            .text_size(px(11.5))
+            .font_weight(gpui::FontWeight::NORMAL)
+            .child(div().text_color(t.added).child(format!("+{}", change.added)))
+            .child(div().text_color(t.removed).child(format!("−{}", change.removed)));
+        let names = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .line_height(relative(1.3))
+            .gap(px(2.))
+            .child(line(name).max_w_full().when(gone, |it| it.line_through()))
+            .when(!below.is_empty(), |it| {
+                it.child(line(below).max_w_full().text_size(px(11.)).text_color(color))
+            });
+        let row = shell.h(px(46.)).child(check).child(press.child(names).child(counts).child(letter));
+        Some(row.into_any_element())
     }
 
     fn commit_box(&self, project: &Project, cx: &Context<Self>) -> impl IntoElement {
@@ -896,4 +1026,16 @@ pub fn field_box(t: &Theme) -> gpui::Div {
         .rounded(px(6.))
         .bg(t.bg)
         .text_color(t.text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tail;
+
+    #[test]
+    fn a_long_path_keeps_its_last_folders() {
+        assert_eq!(tail("adapters/driven"), "adapters/driven");
+        assert_eq!(tail("core/domain/reference"), "…/reference");
+        assert_eq!(tail("one_folder_with_a_long_name"), "one_folder_with_a_long_name");
+    }
 }
