@@ -11,7 +11,6 @@ use gpui::{
 
 use super::kit::{icon, line, shadow, theme};
 use super::{Act, Command, Khana, Popup};
-use crate::core::git::Status;
 use crate::core::review::Viewed;
 use crate::core::workspace::Slot;
 use crate::icons::Icon;
@@ -76,16 +75,14 @@ impl Khana {
         let key = |command: Command| -> SharedString {
             if front { self.settings.keys.text(command).into() } else { SharedString::default() }
         };
-        let file = project.nodes.iter().find(|node| node.path == path).is_none_or(|node| node.open.is_none());
-        let change = project.change(path);
-        let gone = change.is_some_and(|change| change.status == Status::Deleted);
+        let place = project.root.join(path);
         let mut items = Vec::new();
-        if file && !gone {
+        if place.is_file() {
             let to = path.to_string();
             let edit = item("Edit", move |this, window, cx| this.edit_file(&to, window, cx));
             items.push(Item { key: key(Command::Edit), ..edit });
         }
-        if change.is_some() {
+        if project.change(path).is_some() {
             let (to, viewed) = (path.to_string(), project.viewed(path) == Viewed::Yes);
             let label = if viewed { "Mark as not viewed" } else { "Mark as viewed" };
             let mark = item(label, move |this, _, cx| this.set_viewed(&to, !viewed, cx));
@@ -95,8 +92,7 @@ impl Khana {
         items.push(item("Copy path", move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
         }));
-        if !gone {
-            let place = project.root.join(path);
+        if place.exists() {
             let label = if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in file manager" };
             items.push(item(label, move |_, _, cx| cx.reveal_path(&place)));
         }

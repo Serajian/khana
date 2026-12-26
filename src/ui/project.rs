@@ -1,5 +1,6 @@
 //! One open project: what the window knows about it and what happens to it.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -21,7 +22,7 @@ use crate::core::git::{Base, Change, Repo, Status};
 use crate::core::processes::agent_in;
 use crate::core::review::{Review, Viewed};
 use crate::core::search::Names;
-use crate::core::tree::{Node, flat, folders};
+use crate::core::tree::{self, Node, flat, folders};
 use crate::core::watch::{Event, Watch};
 
 /// Wait this long for more file events before looking at the disk.
@@ -72,7 +73,12 @@ pub struct Project {
     pub ready: bool,
     pub shown: Shown,
     pub nodes: Vec<Node>,
-    /// The row of the tree that the arrow keys move.
+    /// The changed files as a tree.
+    changed: Vec<Node>,
+    /// The folders of that tree whose files are hidden. They are open again after a restart and when
+    /// all their changes are gone, so that no new change stays out of sight.
+    closed: HashSet<String>,
+    /// The row of either tree that the arrow keys move.
     pub focus: String,
     pub document: Option<Arc<Document>>,
     want: Option<Want>,
@@ -133,9 +139,9 @@ impl Project {
         self.engine.as_ref().is_some_and(|engine| engine.repo().is_some())
     }
 
+    /// All changes in the order of the list, also those in closed folders.
     pub fn changes(&self, sort: Sort) -> Vec<&Change> {
         let mut changes: Vec<&Change> = self.listing.scan.changes.iter().collect();
-        changes.sort_by(|a, b| a.path.cmp(&b.path));
         if sort == Sort::Time {
             let time = |change: &Change| {
                 self.listing.times.get(&change.path).copied().unwrap_or(SystemTime::UNIX_EPOCH)
@@ -145,8 +151,40 @@ impl Project {
         changes
     }
 
+    /// The rows of the list of changes.
+    pub fn rows(&self, sort: Sort) -> Cow<'_, [Node]> {
+        if sort == Sort::Folder {
+            return Cow::Borrowed(&self.changed);
+        }
+        let row = |change: &Change| Node {
+            path: change.path.clone(),
+            from: change.path.rfind('/').map_or(0, |slash| slash + 1),
+            depth: 0,
+            open: None,
+            status: Some(change.status),
+            changed: false,
+        };
+        self.changes(sort).into_iter().map(row).collect()
+    }
+
+    /// The row the keys are at: a folder, or else the file in front.
+    pub fn row_in_front(&self, rows: &[Node]) -> Option<usize> {
+        let at = |path: &String| rows.iter().position(|row| &row.path == path);
+        at(&self.focus).or_else(|| at(self.shown.file.as_ref()?))
+    }
+
+    /// How many changed files of a folder are viewed, and how many there are.
+    pub fn seen_in(&self, folder: &str) -> (usize, usize) {
+        let inside = |path: &str| path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'));
+        let changes = self.listing.scan.changes.iter().filter(|change| inside(&change.path));
+        changes.fold((0, 0), |(seen, all), change| {
+            (seen + usize::from(self.viewed(&change.path) == Viewed::Yes), all + 1)
+        })
+    }
+
     pub fn grow_tree(&mut self) {
         self.nodes = flat(&self.listing.scan.files, &self.listing.scan.changes, &self.shown.expanded);
+        self.changed = tree::changed(&self.listing.scan.changes, &self.closed);
     }
 }
 
@@ -210,6 +248,8 @@ impl Khana {
             focus: shown.file.clone().unwrap_or_default(),
             shown,
             nodes: Vec::new(),
+            changed: Vec::new(),
+            closed: HashSet::new(),
             document: None,
             want: None,
             following: None,
@@ -450,6 +490,11 @@ impl Khana {
         project.error = None;
         let first = !std::mem::replace(&mut project.ready, true);
         project.listing = listing;
+        let changes = &mut project.listing.scan.changes;
+        changes.sort_by_cached_key(|change| tree::place(&change.path));
+        project
+            .closed
+            .retain(|folder| changes.iter().any(|it| folders(&it.path).any(|above| above == folder)));
         project.grow_tree();
         if is_open {
             if first {
@@ -505,9 +550,12 @@ impl Khana {
         }
         project.shown.file = Some(path.into());
         project.focus = path.into();
-        let closed = folders(path).filter(|folder| !project.shown.expanded.contains(*folder)).count();
-        if closed > 0 {
-            project.shown.expanded.extend(folders(path).map(String::from));
+        let mut hidden = false;
+        for folder in folders(path) {
+            hidden |= project.shown.expanded.insert(folder.into());
+            hidden |= project.closed.remove(folder);
+        }
+        if hidden {
             project.grow_tree();
         }
         self.tree_follow = true;
@@ -764,6 +812,17 @@ impl Khana {
                 }
             },
         );
+    }
+
+    /// Opens or closes a folder in the list of changes.
+    pub fn turn_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
+        let Some(project) = self.current_mut() else { return };
+        project.focus = folder.into();
+        if !project.closed.remove(folder) {
+            project.closed.insert(folder.into());
+        }
+        project.grow_tree();
+        cx.notify();
     }
 
     pub fn set_viewed(&mut self, path: &str, viewed: bool, cx: &mut Context<Self>) {

@@ -12,7 +12,7 @@ A changed line has a soft background and the words that changed inside it a stro
 
 The panel lists every file that differs from the point you compare with.
 
-![The Changes panel with four files, one of them viewed](../assets/images/changes.webp)
+![The Changes panel with five files in their folders, one of them viewed](../assets/images/changes.webp)
 
 | Letter | Meaning |
 |---|---|
@@ -21,11 +21,11 @@ The panel lists every file that differs from the point you compare with.
 | **D** | deleted |
 | **R** | renamed |
 
-Tick **Viewed** when you are done with a file. If the agent edits it again, the tick goes away and the file says **Changed again**.
+Tick **Viewed** when you are done with a file. If the agent edits it again, the tick goes away and the file says **Again** or, in the list by time, **Changed again**.
 
-Files are sorted by folder, or by time with the newest edit first.
+**Sort by** has two choices. **Folder** shows the files in their folders, like the Project panel. Next to a folder you see how many of its files you have viewed, and a click closes or opens it. A folder that holds nothing but one other folder shares a row with it. **Time** shows one list with the newest edit first.
 
-The keys of **Changes** (<kbd>⌘0</kbd> on a Mac with JetBrains keys) open the first changed file, or stay with the one you were reading. From there the up and down arrows show the next file and the one before, <kbd>Space</kbd> ticks a file and <kbd>Enter</kbd> edits it. A right-click on a file, here or in the Project panel, offers to edit it, tick it, copy its path or show it in its folder.
+The keys of **Changes** (<kbd>⌘0</kbd> on a Mac with JetBrains keys) open the first changed file, or stay with the one you were reading. From there the up and down arrows show the next file and the one before, <kbd>Space</kbd> ticks a file and <kbd>Enter</kbd> edits it. The left arrow goes to the folder of the file and then closes it, the right arrow opens it again. A right-click on a file, here or in the Project panel, offers to edit it, tick it, copy its path or show it in its folder.
 
 ## Compare with
 
