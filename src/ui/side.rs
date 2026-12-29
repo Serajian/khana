@@ -432,6 +432,10 @@ impl Khana {
     pub fn turn_side(&mut self, side: Option<Side>, window: &mut Window, cx: &mut Context<Self>) {
         match side {
             Some(Side::Changes) => self.go_changes(window, cx),
+            Some(Side::Project) => {
+                self.show_side(side, cx);
+                window.focus(&self.tree_focus, cx);
+            }
             _ => self.show_side(side, cx),
         }
     }

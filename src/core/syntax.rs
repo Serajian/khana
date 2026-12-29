@@ -378,6 +378,31 @@ pub fn highlight(lang: Lang, text: &str) -> Vec<Span> {
     spans
 }
 
+/// Moves the colours of `old` to where their words are in `new`, until `new` is coloured itself. What is
+/// written at the end of a word looks like the word.
+pub fn shift(spans: &mut Vec<Span>, old: &str, new: &str) {
+    let alike = |pair: &(u8, u8)| pair.0 == pair.1;
+    let front = old.bytes().zip(new.bytes()).take_while(alike).count();
+    let most = old.len().min(new.len()) - front;
+    let back = old.bytes().rev().zip(new.bytes().rev()).take(most).take_while(alike).count();
+    // `old[start..gone]` has become `new[start..end]`.
+    let start = new.floor_char_boundary(front);
+    let end = new.ceil_char_boundary(new.len() - back);
+    let gone = old.len() - (new.len() - end);
+    for Span { range, .. } in spans.iter_mut() {
+        range.start = match range.start {
+            at if at >= gone => at - gone + end,
+            at if at > start => end,
+            at => at,
+        };
+        range.end = match range.end {
+            at if at >= gone => at - gone + end,
+            at => at.min(start),
+        };
+    }
+    spans.retain(|span| !span.range.is_empty());
+}
+
 pub fn symbols(lang: Lang, text: &str) -> Vec<Symbol> {
     let Some(grammar) = lang.grammar() else { return sql::symbols(text) };
     static OUTLINES: [OnceLock<Query>; 17] = [const { OnceLock::new() }; 17];
@@ -425,6 +450,30 @@ mod tests {
         (highlight(lang, text).into_iter())
             .find(|span| span.range.start <= at && at + word.len() <= span.range.end)
             .map(|span| span.role)
+    }
+
+    #[test]
+    fn colours_follow_an_edit() {
+        let code = "func a() {\n\treturn \"é\" // note\n}\n";
+        let after = |new: &str| {
+            let mut spans = highlight(Lang::Go, code);
+            shift(&mut spans, code, new);
+            assert!(spans.iter().all(|span| span.range.start < span.range.end), "{new:?}");
+            assert!(spans.windows(2).all(|pair| pair[0].range.end <= pair[1].range.start), "{new:?}");
+            spans.into_iter().map(|span| new[span.range].to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(after(code), ["func", "a", "return", "\"é\"", "// note"]);
+        // Letters at the end of a word and inside of it look like the word.
+        assert_eq!(after(&code.replace("note", "notes"))[4], "// notes");
+        assert_eq!(after(&code.replace("return", "re!turn"))[2..], ["re!turn", "\"é\"", "// note"]);
+        assert_eq!(after(&code.replace("return", "    return"))[2..], ["return", "\"é\"", "// note"]);
+        assert_eq!(after(&code.replace("return", "yield"))[2..], ["yield", "\"é\"", "// note"]);
+        // Two letters with the same first byte.
+        assert_eq!(after(&code.replace("é", "è"))[3..], ["\"è\"", "// note"]);
+        assert_eq!(after(&code.replace("return \"é\"", ""))[2..], ["// note"]);
+        assert_eq!(after(&code.replace("\treturn \"é\"", "\tx"))[2..], ["// note"]);
+        assert!(after("").is_empty());
+        after("پ");
     }
 
     /// Every language with its colours and its outline.

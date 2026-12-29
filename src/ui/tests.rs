@@ -342,6 +342,23 @@ fn a_capital_letter_does_not_open_the_search(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn shift_with_another_key_does_not_open_the_search(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    for keys in ["shift-f7", "shift-down"] {
+        if keys == "shift-down" {
+            screen.write();
+        }
+        for _ in 0..2 {
+            screen.cx.simulate_modifiers_change(Modifiers::shift());
+            screen.cx.simulate_keystrokes(keys);
+            screen.cx.simulate_modifiers_change(Modifiers::none());
+        }
+        assert!(screen.get(|khana| khana.popup.is_none()), "{keys} twice");
+    }
+}
+
+#[gpui::test]
 fn the_vs_code_palette_listens_to_signs(cx: &mut TestAppContext) {
     let (project, data) = (two_changes(), TempDir::new().unwrap());
     let mut screen = Screen::with(&[&project], &data, cx);
@@ -1514,12 +1531,14 @@ fn the_arrow_keys_find_the_open_list(cx: &mut TestAppContext) {
     });
     screen.keys("up");
     shows(&screen, "b.go");
-    // The file tree works the same way.
+    // The file tree has the keys after its shortcut and after a click on its button.
     screen.run(Command::Project);
     screen.keys("home");
     let at = |screen: &Screen| screen.get(|khana| khana.current().unwrap().focus.clone());
     assert_eq!(at(&screen), "a.go");
-    screen.cx.update(|window, cx| window.focus(&khana.read(cx).focus.clone(), cx));
+    screen.run(Command::Git);
+    screen.cx.simulate_click(gpui::point(px(35.), px(101.)), Modifiers::none());
+    assert_eq!(screen.get(|khana| khana.side), Some(Side::Project));
     screen.keys("down");
     assert_eq!(at(&screen), "b.go");
 }
@@ -1576,4 +1595,155 @@ fn the_cursor_of_an_edit_is_where_the_user_looks(cx: &mut TestAppContext) {
         .khana
         .read_with(&screen.cx, |khana, cx| khana.editing.as_ref().unwrap().editor.read(cx).line());
     assert!((280..=300).contains(&line), "{line}");
+}
+
+/// The text in the open edit, and the line of its cursor.
+fn edited(screen: &Screen) -> (String, usize) {
+    screen.khana.read_with(&screen.cx, |khana, cx| {
+        let editor = khana.editing_here().expect("the edit goes on").editor.read(cx);
+        (editor.text().to_string(), editor.line())
+    })
+}
+
+#[gpui::test]
+fn an_edit_keeps_the_keys(cx: &mut TestAppContext) {
+    type Leave = fn(&mut Screen, &dyn Fn(Command) -> String);
+    let ways: &[(&str, Leave)] = &[
+        ("a search that is closed", |screen, _| {
+            screen.run(Command::Palette);
+            screen.keys("escape");
+        }),
+        ("an action", |screen, key| {
+            screen.keys(&key(Command::Action));
+            screen.cx.simulate_input("larger");
+            screen.keys("enter");
+        }),
+        ("the settings", |screen, key| {
+            screen.keys(&key(Command::Settings));
+            screen.keys(&key(Command::Settings));
+        }),
+        ("the terminal", |screen, _| {
+            screen.run(Command::Terminal);
+            screen.run(Command::Terminal);
+        }),
+        ("the list of changes", |screen, key| {
+            screen.keys(&key(Command::Changes));
+            screen.keys(&key(Command::Changes));
+        }),
+        ("a click on nothing", |screen, _| {
+            screen.cx.simulate_click(gpui::point(px(700.), px(886.)), Modifiers::none());
+        }),
+        ("a click on a button", |screen, _| {
+            screen.act(|khana, _| khana.side = None);
+            screen.cx.simulate_click(gpui::point(px(35.), px(233.)), Modifiers::none());
+            assert_eq!(screen.get(|khana| khana.side), Some(Side::Structure), "this is the button");
+        }),
+    ];
+    with_both_sets(cx, |_, screen, key| {
+        let mut lost = Vec::new();
+        for (what, leave) in ways {
+            screen.write();
+            leave(screen, key);
+            screen.settle();
+            let (_, line) = edited(screen);
+            screen.keys("down");
+            screen.cx.simulate_input("mine");
+            let (text, now) = edited(screen);
+            if now != line + 1 || !text.contains("mine") {
+                lost.push(*what);
+            }
+            screen.run(Command::Cancel);
+        }
+        assert!(lost.is_empty(), "the keys are lost after {lost:?}");
+    });
+}
+
+#[gpui::test]
+fn shortcuts_work_during_an_edit(cx: &mut TestAppContext) {
+    let front = |screen: &Screen| (screen.file().unwrap(), screen.hunk(), screen.get(|khana| khana.view));
+    let ends = [
+        (Command::Next, ("a.go", 1, View::Unified)),
+        (Command::Previous, ("b.go", 0, View::Unified)),
+        (Command::Toggle, ("a.go", 0, View::Code)),
+        (Command::NextTab, ("b.go", 0, View::Unified)),
+        (Command::PreviousTab, ("b.go", 0, View::Unified)),
+    ];
+    with_both_sets(cx, |_, screen, key| {
+        screen.act(|khana, cx| khana.pick("b.go", None, cx));
+        let mut dead = Vec::new();
+        for (command, (file, hunk, view)) in ends {
+            screen.act(|khana, cx| {
+                khana.set_view(View::Unified, cx);
+                khana.pick("a.go", Some(Want::Hunk(0)), cx);
+            });
+            screen.write();
+            screen.keys(&key(command));
+            if front(screen) != (file.to_string(), hunk, view) || screen.get(|it| it.editing.is_some()) {
+                dead.push(command);
+            }
+            screen.act(|khana, cx| khana.finish_edit(cx));
+        }
+        // This one is about the change in front, so the edit goes on.
+        screen.write();
+        let marks = |screen: &Screen| screen.get(|khana| khana.current().unwrap().shown.marks.len());
+        let before = marks(screen);
+        screen.keys(&key(Command::Bookmark));
+        if marks(screen) == before {
+            dead.push(Command::Bookmark);
+        }
+        assert!(dead.is_empty(), "these do nothing during an edit: {dead:?}");
+    });
+}
+
+#[gpui::test]
+fn a_line_and_a_definition_are_looked_for_from_the_cursor_of_an_edit(cx: &mut TestAppContext) {
+    let code = "package a\n\nfunc target() {}\n\nfunc other() {\n\ttarget()\n}\n";
+    let (project, data) = (Fixture::with(&[("a.go", code)]), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.act(|khana, cx| khana.pick("a.go", None, cx));
+    screen.write();
+    screen.run(Command::Line);
+    screen.cx.simulate_input("6");
+    screen.keys("enter");
+    assert_eq!(edited(&screen).1, 5);
+    screen.keys("right");
+    screen.run(Command::Definition);
+    screen.wait(
+        "the names",
+        |khana, _| matches!(&khana.popup, Some(Popup::Palette(palette)) if !palette.entries.is_empty()),
+    );
+    assert_eq!(screen.results(), ["target"]);
+}
+
+#[gpui::test]
+fn the_arrow_keys_move_the_file_after_an_edit_and_a_search(cx: &mut TestAppContext) {
+    let (project, data) = (Fixture::with(&[("long.txt", &text(400, &[]))]), TempDir::new().unwrap());
+    let mut screen = Screen::with(&[&project], &data, cx);
+    screen.act(|khana, cx| khana.pick("long.txt", None, cx));
+    let top = |screen: &Screen| {
+        screen.khana.read_with(&screen.cx, |khana, cx| khana.code.read(cx).place().map(|it| it.0))
+    };
+    for side in [Some(Side::Project), Some(Side::Git), None] {
+        for leave in ["an edit", "a search"] {
+            screen.act(|khana, _| khana.side = side);
+            if leave == "an edit" {
+                screen.write();
+                screen.keys("escape");
+            } else {
+                screen.run(Command::Files);
+                screen.cx.simulate_input("long");
+                screen.keys("enter");
+            }
+            let before = top(&screen);
+            screen.keys("pagedown");
+            screen.keys("down");
+            assert!(top(&screen) > before, "after {leave} with {side:?}");
+        }
+    }
+    // The tree has the keys once the user goes there.
+    screen.act(|khana, _| khana.side = Some(Side::Project));
+    screen.run(Command::Project);
+    let before = top(&screen);
+    screen.keys("down");
+    assert_eq!(top(&screen), before);
 }

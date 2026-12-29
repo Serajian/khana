@@ -951,7 +951,7 @@ impl Khana {
         }
         let (root, path, disk) = (project.root.clone(), document.path.clone(), document.new.text.to_string());
         let (line, byte) = self.code.read(cx).in_front().unwrap_or_default();
-        let editor = cx.new(|cx| Editor::file(&plain(&disk), window, cx));
+        let editor = cx.new(|cx| Editor::file(&path, &plain(&disk), window, cx));
         editor.update(cx, |editor, cx| editor.go_to(line, byte, cx));
         cx.subscribe(&editor, |this, _, event, cx| match event {
             EditorEvent::Changed => this.save_soon(cx),

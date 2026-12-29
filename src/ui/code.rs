@@ -809,7 +809,7 @@ impl CodeView {
         cx.notify();
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let press = &event.keystroke;
         let line = self.line_height();
         let page = self.bounds.size.height - line * 2.;
@@ -835,7 +835,7 @@ impl CodeView {
     }
 }
 
-fn ink(role: Ink, t: &Theme) -> gpui::Rgba {
+pub fn ink(role: Ink, t: &Theme) -> gpui::Rgba {
     match role {
         Ink::Keyword => t.keyword,
         Ink::String => t.string,

@@ -1,18 +1,22 @@
 //! Text fields and the small file editor.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui::accesskit::Role;
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection,
+    Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, Task, TextAlign, TextRun, UTF16Selection,
     UnderlineStyle, Window, actions, div, fill, font, point, prelude::*, px, relative, size,
 };
 
+use super::code::ink;
 use super::kit::{CODE_LINE, CODE_SIZE, UI_FONT, code_font, theme, zoom};
 use crate::core::buffer::{Buffer, Move, Shown};
+use crate::core::document::{Piece, colours, pieces};
+use crate::core::syntax::{self, Lang, Span};
 
 actions!(edit, [Undo, Redo, Cut, Copy, Paste, SelectAll]);
 
@@ -40,6 +44,11 @@ pub struct Editor {
     pub placeholder: SharedString,
     /// A whole file in the code font, or one line in the interface font.
     file: bool,
+    lang: Option<Lang>,
+    /// The colours of `coloured`, which is the text of the buffer.
+    spans: Vec<Span>,
+    coloured: Arc<str>,
+    colouring: Option<Task<()>>,
     font_size: Pixels,
     strong: bool,
     scroll: Point<Pixels>,
@@ -63,7 +72,10 @@ impl Focusable for Editor {
 impl Editor {
     pub fn field(label: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle().tab_index(0).tab_stop(true);
-        let _blur = cx.on_blur(&focus, window, |_, _, cx| cx.emit(EditorEvent::Blur));
+        let _blur = cx.on_blur(&focus, window, |this: &mut Self, _, cx| {
+            this.marked = None;
+            cx.emit(EditorEvent::Blur);
+        });
         Editor {
             focus,
             buffer: Buffer::new(""),
@@ -71,6 +83,10 @@ impl Editor {
             label: label.into(),
             placeholder: SharedString::default(),
             file: false,
+            lang: None,
+            spans: Vec::new(),
+            coloured: "".into(),
+            colouring: None,
             font_size: px(13.),
             strong: false,
             scroll: Point::default(),
@@ -83,10 +99,14 @@ impl Editor {
         }
     }
 
-    pub fn file(text: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn file(path: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut editor = Self::field("Edit file", window, cx);
         editor.buffer = Buffer::new(text);
         editor.file = true;
+        editor.lang = Lang::of(path);
+        // These are there with the first frame, so that nothing flickers when an edit starts.
+        editor.spans = editor.lang.map(|lang| colours(lang, text)).unwrap_or_default();
+        editor.coloured = text.into();
         editor.font_size = px(CODE_SIZE);
         editor
     }
@@ -113,12 +133,23 @@ impl Editor {
     pub fn renew(&mut self, text: &str, cx: &mut Context<Self>) {
         self.marked = None;
         self.buffer.renew(text);
+        self.colour(cx);
         cx.notify();
     }
 
     /// The line of the cursor.
     pub fn line(&self) -> usize {
         self.buffer.line_of(self.buffer.cursor)
+    }
+
+    /// The line of the cursor and the byte in it.
+    pub fn place(&self) -> (usize, usize) {
+        let line = self.line();
+        (line, self.buffer.cursor - self.buffer.lines()[line].start)
+    }
+
+    pub fn text_of(&self, line: usize) -> &str {
+        &self.text()[self.buffer.lines()[line].clone()]
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -139,7 +170,47 @@ impl Editor {
         (self.font_size * if self.file { CODE_LINE / CODE_SIZE } else { 1.4 }).round()
     }
 
+    /// The colours move with the text at once. New ones follow without holding up the keys.
+    fn colour(&mut self, cx: &mut Context<Self>) {
+        let Some(lang) = self.lang else { return };
+        let text: Arc<str> = self.buffer.text().into();
+        syntax::shift(&mut self.spans, &self.coloured, &text);
+        self.coloured = text;
+        if self.colouring.is_none() {
+            self.look_for_colours(lang, cx);
+        }
+    }
+
+    fn look_for_colours(&mut self, lang: Lang, cx: &mut Context<Self>) {
+        let text = self.coloured.clone();
+        self.colouring = Some(cx.spawn(async move |this, cx| {
+            let found = cx.background_spawn({
+                let text = text.clone();
+                async move { colours(lang, &text) }
+            });
+            let found = found.await;
+            this.update(cx, |this, cx| {
+                this.colouring = None;
+                if !Arc::ptr_eq(&this.coloured, &text) {
+                    return this.look_for_colours(lang, cx);
+                }
+                this.spans = found;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// A line in parts of one colour. What is still being composed is marked.
+    fn pieces(&self, line: usize) -> Vec<Piece> {
+        let line = self.buffer.lines()[line].clone();
+        let inside = |at: usize| at.clamp(line.start, line.end) - line.start;
+        let marked = self.marked.as_ref().map(|it| inside(it.start)..inside(it.end));
+        pieces(&self.spans, line, marked.as_slice())
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.colour(cx);
         self.follow = true;
         cx.emit(EditorEvent::Changed);
         cx.notify();
@@ -267,6 +338,7 @@ impl Editor {
 
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.marked = None;
         self.selecting = true;
         let at = self.at(event.position);
         match event.click_count {
@@ -415,7 +487,7 @@ impl Render for Editor {
             } else {
                 self.buffer.text().to_string().into()
             })
-            .key_context("Editor")
+            .key_context(if self.file { "Editor File" } else { "Editor" })
             .track_focus(&self.focus)
             .flex_1()
             .min_w_0()
@@ -504,7 +576,7 @@ impl Element for Lines {
                 (false, false) => font(UI_FONT),
             };
             let height = editor.line_height();
-            let ink: Hsla = if editor.strong { t.strong } else { t.text }.into();
+            let plain = if editor.strong { t.strong } else { t.text };
             let run = |len, color: Hsla, underline| TextRun {
                 len,
                 font: font.clone(),
@@ -514,20 +586,14 @@ impl Element for Lines {
                 strikethrough: None,
             };
             let shape = |line: usize, window: &mut Window| {
-                let range = editor.buffer.lines()[line].clone();
-                let shown = Shown::new(&editor.buffer.text()[range.clone()]);
-                let marked = editor.marked.clone().unwrap_or(0..0);
-                let inside = |at: usize| shown.to_shown(at.clamp(range.start, range.end) - range.start);
-                let (from, to) = (inside(marked.start), inside(marked.end));
-                let underline = UnderlineStyle { thickness: px(1.), color: Some(ink), wavy: false };
-                let runs: Vec<TextRun> = [
-                    run(from, ink, None),
-                    run(to - from, ink, Some(underline)),
-                    run(shown.text.len() - to, ink, None),
-                ]
-                .into_iter()
-                .filter(|run| run.len > 0)
-                .collect();
+                let shown = Shown::new(editor.text_of(line));
+                let runs = editor.pieces(line).into_iter().map(|piece| {
+                    let color = piece.role.map_or(plain, |role| ink(role, t)).into();
+                    let line = UnderlineStyle { thickness: px(1.), color: Some(color), wavy: false };
+                    let len = shown.to_shown(piece.range.end) - shown.to_shown(piece.range.start);
+                    run(len, color, piece.word.then_some(line))
+                });
+                let runs: Vec<TextRun> = runs.collect();
                 let text = shown.text.clone().into();
                 let shaped = window.text_system().shape_line(text, editor.font_size, &runs, None);
                 (line, shown, shaped)
@@ -657,7 +723,7 @@ mod tests {
             crate::ui::bind_edit_keys(cx);
         });
         let window = cx.add_window(|window, cx| match file {
-            Some(text) => Editor::file(text, window, cx),
+            Some(text) => Editor::file("a.go", text, window, cx),
             None => Editor::field("Name", window, cx),
         });
         let editor = window.root(cx).unwrap();
@@ -721,6 +787,47 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(look(&cx), (height * 2., width * 2.));
+    }
+
+    #[gpui::test]
+    fn a_file_keeps_its_colours_during_an_edit(cx: &mut TestAppContext) {
+        let (editor, mut cx) = open(cx, Some("func a() {\n\treturn 1 // one\n}\n"));
+        // The coloured words of a line, as they are drawn.
+        let words = |it: &Editor, line: usize| -> Vec<String> {
+            let coloured = it.pieces(line).into_iter().filter(|piece| piece.role.is_some());
+            coloured.map(|piece| it.text_of(line)[piece.range].to_string()).collect()
+        };
+        let see = |cx: &VisualTestContext, line| editor.read_with(cx, |it, _| words(it, line));
+        assert_eq!(see(&cx, 0), ["func", "a"]);
+        assert_eq!(see(&cx, 1), ["return", "// one"]);
+        // At once after a key, before the new colours are there.
+        editor.update(&mut cx, |it, cx| {
+            it.go_to(0, 0, cx);
+            it.edit(cx, |buffer| buffer.insert("var b = 2\n"));
+            assert_eq!(words(it, 2), ["return", "// one"]);
+        });
+        cx.run_until_parked();
+        assert_eq!(see(&cx, 0), ["var"]);
+        assert_eq!(see(&cx, 1), ["func", "a"]);
+        cx.simulate_keystrokes(&main_key("z"));
+        assert_eq!(see(&cx, 0), ["func", "a"]);
+        editor.update(&mut cx, |it, cx| it.renew("// new\nvar b = 2\n", cx));
+        cx.run_until_parked();
+        assert_eq!((see(&cx, 0), see(&cx, 1)), (vec!["// new".to_string()], vec!["var".to_string()]));
+    }
+
+    #[gpui::test]
+    fn a_click_ends_what_an_input_method_was_composing(cx: &mut TestAppContext) {
+        let (editor, mut cx) = open(cx, Some("one\ntwo\nthree\n"));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            editor.update(cx, |it, cx| it.replace_and_mark_text_in_range(None, "´", None, window, cx));
+        });
+        let at = editor.read_with(&cx, |it, _| it.bounds.origin + point(px(2.), it.line_height() * 1.5));
+        cx.simulate_click(at, Modifiers::none());
+        cx.simulate_keystrokes("down");
+        cx.simulate_input("!");
+        assert_eq!(editor.read_with(&cx, |it, _| it.text().to_string()), "´one\ntwo\n!three\n");
     }
 
     #[gpui::test]

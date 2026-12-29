@@ -50,18 +50,20 @@ pub struct Piece {
     /// Bytes from the start of the line.
     pub range: Range<usize>,
     pub role: Option<Role>,
-    /// Whether this is a changed word.
+    /// Whether this is a marked word, such as a changed one.
     pub word: bool,
+}
+
+/// The colours of a text, unless it is too long for them.
+pub fn colours(lang: Lang, text: &str) -> Vec<Span> {
+    if text.len() <= NO_COLOURS { syntax::highlight(lang, text) } else { Vec::new() }
 }
 
 impl Side {
     fn new(path: &str, bytes: &[u8]) -> Side {
         let text = String::from_utf8_lossy(bytes).into_owned();
         let lines = diff::lines(&text);
-        let spans = match Lang::of(path) {
-            Some(lang) if text.len() <= NO_COLOURS => syntax::highlight(lang, &text),
-            _ => Vec::new(),
-        };
+        let spans = Lang::of(path).map(|lang| colours(lang, &text)).unwrap_or_default();
         Side { text, lines, spans }
     }
 
@@ -69,39 +71,42 @@ impl Side {
         &self.text[self.lines[line].clone()]
     }
 
-    /// Splits a line where its colour or its word marks change.
     pub fn pieces(&self, line: usize, words: &[Range<usize>]) -> Vec<Piece> {
-        let whole = self.lines[line].clone();
-        let from = self.spans.partition_point(|span| span.range.end <= whole.start);
-        let spans = self.spans[from..].iter().take_while(|span| span.range.start < whole.end);
-        let spans: Vec<(Range<usize>, Role)> = spans
-            .map(|span| {
-                let start = span.range.start.max(whole.start) - whole.start;
-                (start..span.range.end.min(whole.end) - whole.start, span.role)
-            })
-            .collect();
-        let mut cuts = vec![0, whole.len()];
-        cuts.extend(spans.iter().map(|span| &span.0).chain(words).flat_map(|range| [range.start, range.end]));
-        cuts.sort_unstable();
-        cuts.dedup();
-        let mut pieces = Vec::with_capacity(cuts.len());
-        let (mut span, mut word) = (0, 0);
-        for cut in cuts.windows(2) {
-            let range = cut[0]..cut[1];
-            while spans.get(span).is_some_and(|it| it.0.end <= range.start) {
-                span += 1;
-            }
-            while words.get(word).is_some_and(|it| it.end <= range.start) {
-                word += 1;
-            }
-            pieces.push(Piece {
-                role: spans.get(span).filter(|it| it.0.start <= range.start).map(|it| it.1),
-                word: words.get(word).is_some_and(|it| it.start <= range.start),
-                range,
-            });
-        }
-        pieces
+        pieces(&self.spans, self.lines[line].clone(), words)
     }
+}
+
+/// Splits a line where its colour or its word marks change.
+pub fn pieces(spans: &[Span], whole: Range<usize>, words: &[Range<usize>]) -> Vec<Piece> {
+    let from = spans.partition_point(|span| span.range.end <= whole.start);
+    let spans = spans[from..].iter().take_while(|span| span.range.start < whole.end);
+    let spans: Vec<(Range<usize>, Role)> = spans
+        .map(|span| {
+            let start = span.range.start.max(whole.start) - whole.start;
+            (start..span.range.end.min(whole.end) - whole.start, span.role)
+        })
+        .collect();
+    let mut cuts = vec![0, whole.len()];
+    cuts.extend(spans.iter().map(|span| &span.0).chain(words).flat_map(|range| [range.start, range.end]));
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut pieces = Vec::with_capacity(cuts.len());
+    let (mut span, mut word) = (0, 0);
+    for cut in cuts.windows(2) {
+        let range = cut[0]..cut[1];
+        while spans.get(span).is_some_and(|it| it.0.end <= range.start) {
+            span += 1;
+        }
+        while words.get(word).is_some_and(|it| it.end <= range.start) {
+            word += 1;
+        }
+        pieces.push(Piece {
+            role: spans.get(span).filter(|it| it.0.start <= range.start).map(|it| it.1),
+            word: words.get(word).is_some_and(|it| it.start <= range.start),
+            range,
+        });
+    }
+    pieces
 }
 
 impl Document {
