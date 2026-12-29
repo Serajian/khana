@@ -136,6 +136,8 @@ You do not have to learn this list. Rest the mouse on a button and Khana shows i
 | Enter | open the file | edit the file |
 | Space | open the file | mark the file as viewed |
 
-The keys of **Project** and **Changes** go to the list first, and **Changes** also opens the first changed file. Press them again to close the panel. The arrow keys work as soon as the panel is open, unless you are writing, in the terminal or in the code. Tab goes on to every other button, and Enter or Space presses it.
+The keys of **Project** and **Changes** go to the list first, and **Changes** also opens the first changed file. Press them again to close the panel. While **Changes** is open the arrow keys belong to its list, unless you are writing, in the terminal or in the code. In every other case they move the file on screen, until you go to the file tree with its keys or a click. Tab goes on to every other button, and Enter or Space presses it.
+
+While you edit a file the arrow keys move the cursor, and they still do after a search or a click on a button. The keys for the next and previous change, the file tabs, the view and the bookmark work during an edit too.
 
 A Mac keeps `⌃→` and `⌃←` for its desktops when you have more than one. There `⇧⌘]` and `⇧⌘[` also go to the next and the previous file tab. On Linux these are `Ctrl+PageDown` and `Ctrl+PageUp`.

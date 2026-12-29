@@ -31,10 +31,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
     Action, App, Bounds, Context, Decorations, Entity, ExternalPaths, FocusHandle, Focusable, KeyBinding,
-    KeyBindingContextPredicate, KeyDownEvent, Menu, MenuItem, Modifiers, ModifiersChangedEvent, OsAction,
-    PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, Subscription, Task, TitlebarOptions,
-    UniformListScrollHandle, Window, WindowBounds, WindowDecorations, WindowOptions, actions, div, point,
-    prelude::*, px, size,
+    KeyBindingContextPredicate, KeyContext, KeyDownEvent, Menu, MenuItem, Modifiers, ModifiersChangedEvent,
+    OsAction, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, Subscription, Task,
+    TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowDecorations, WindowOptions,
+    actions, div, point, prelude::*, px, size,
 };
 use serde::{Deserialize, Serialize};
 
@@ -279,6 +279,11 @@ impl Khana {
             }),
             cx.intercept_keystrokes(move |event, _, cx| {
                 this.update(cx, |this, cx| {
+                    // Shift that belongs to another key is not half of a double Shift. gpui also sends
+                    // Shift itself, when it was pressed alone.
+                    if event.keystroke.key != "shift" {
+                        this.shift = None;
+                    }
                     if this.recording.is_some() {
                         this.record(&event.keystroke, cx);
                         cx.stop_propagation();
@@ -650,10 +655,16 @@ impl Khana {
                 self.show_bottom(next, window, cx);
             }
             Command::Terminal => self.flip_terminal(window, cx),
-            Command::Definition => match self.code.read(cx).caret() {
-                Some((line, column)) => self.define(line, column, window, cx),
-                None => self.fail("Click a name in the code first, then go to its definition.", cx),
-            },
+            Command::Definition => {
+                let place = match self.editing_here() {
+                    Some(editing) => Some(editing.editor.read(cx).place()),
+                    None => self.code.read(cx).caret(),
+                };
+                match place {
+                    Some((line, column)) => self.define(line, column, window, cx),
+                    None => self.fail("Click a name in the code first, then go to its definition.", cx),
+                }
+            }
             Command::Git => self.show_side(flip(Side::Git, self.side), cx),
         }
     }
@@ -709,8 +720,23 @@ impl Khana {
         cx.notify();
     }
 
+    /// Gives the keys back to the text the user writes in, after a search, a closed panel or a click.
+    fn keep_writing(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = self.editing_here().filter(|_| self.popup.is_none()) else { return };
+        // A click on a button leaves the keys there. Somebody who has come with Tab wants them there.
+        let on_button = || {
+            let lists = [&self.tree_focus, &self.changes_focus];
+            !window.last_input_was_keyboard()
+                && self.focus.contains_focused(window, cx)
+                && !lists.iter().any(|list| list.is_focused(window))
+                && !window.context_stack().iter().any(writes)
+        };
+        if self.focus.is_focused(window) || on_button() {
+            window.focus(&editing.editor.focus_handle(cx), cx);
+        }
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.shift = None;
         let key = event.keystroke.key.as_str();
         if self.popup.is_some() {
             if key == "escape" {
@@ -718,21 +744,28 @@ impl Khana {
             }
             return;
         }
-        // The arrow keys nobody has used are for the list in the open panel, wherever the last click was.
-        let writes = |it: &gpui::KeyContext| it.contains("Editor") || it.contains("Terminal");
-        let arrow = matches!(key, "up" | "down" | "home" | "end") && !event.keystroke.modifiers.modified();
-        let reading = self.current().is_none_or(|project| project.pull.is_some());
-        if !arrow || reading || window.context_stack().iter().any(writes) {
+        // The keys nobody has used, wherever the last click was: the arrows are for the open list of changes,
+        // and otherwise they move the file on screen.
+        let arrow = matches!(key, "up" | "down" | "home" | "end");
+        let page = matches!(key, "pageup" | "pagedown");
+        let other = !(arrow || page) || event.keystroke.modifiers.modified();
+        if other || window.context_stack().iter().any(writes) {
             return;
         }
+        let Some(project) = self.current() else { return };
+        let (reading, file) = (project.pull.is_some(), project.front_document().is_some());
         match self.side {
-            Some(Side::Changes) => {
+            Some(Side::Changes) if arrow && !reading => {
                 window.focus(&self.changes_focus, cx);
                 self.changes_key(event, window, cx);
             }
-            Some(Side::Project) => {
+            Some(Side::Project) if arrow && !file => {
                 window.focus(&self.tree_focus, cx);
                 self.tree_key(event, window, cx);
+            }
+            _ if file => {
+                window.focus(&self.code.focus_handle(cx), cx);
+                self.code.update(cx, |code, cx| code.key(event, window, cx));
             }
             _ => {}
         }
@@ -821,6 +854,11 @@ impl Khana {
     }
 }
 
+/// Whether keys are letters here and not commands.
+fn writes(context: &KeyContext) -> bool {
+    context.contains("Editor") || context.contains("Terminal")
+}
+
 /// The place after or before `at` in a round of `count`.
 fn turn(at: usize, count: usize, forward: bool) -> usize {
     (at + if forward { 1 } else { count - 1 }) % count
@@ -868,6 +906,7 @@ impl Focusable for Khana {
 
 impl Render for Khana {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_writing(window, cx);
         let t = theme(cx);
         let own_frame =
             matches!(window.window_decorations(), Decorations::Client { .. }) && !cfg!(target_os = "macos");
@@ -955,6 +994,8 @@ fn bind_keys(keys: &Keys, cx: &mut App) {
     cx.clear_key_bindings();
     bind_edit_keys(cx);
     let quiet = Some("!Terminal && !Editor");
+    // Not in a search or a message, but in a file that is being edited.
+    let in_files = Some("!Terminal && (!Editor || File)");
     let mut all = vec![
         bind("secondary-q", Quit, None, cx),
         bind("tab", FocusNext, quiet, cx),
@@ -1005,6 +1046,13 @@ fn bind_keys(keys: &Keys, cx: &mut App) {
             | Command::PreviousProject
             | Command::CloseTab
             | Command::Rename => Some("!Terminal"),
+            Command::Next
+            | Command::Previous
+            | Command::Bookmark
+            | Command::Toggle
+            | Command::NextTab
+            | Command::PreviousTab => in_files,
+            // Most of these are Option and a letter, which writes a sign on many keyboards.
             _ => quiet,
         };
         all.push(bind(key, Run(*command), context, cx));
@@ -1014,7 +1062,7 @@ fn bind_keys(keys: &Keys, cx: &mut App) {
     for (key, command) in more.into_iter().zip([Command::NextTab, Command::PreviousTab]) {
         // A key the user has given to something else goes first.
         if COMMANDS.iter().all(|it| keys.key(it.0) != key) {
-            all.push(bind(key, Run(command), quiet, cx));
+            all.push(bind(key, Run(command), in_files, cx));
         }
     }
     cx.bind_keys(all.into_iter().flatten());

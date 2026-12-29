@@ -222,15 +222,18 @@ impl Khana {
         let Some(project) = self.current() else { return };
         let on_disk = project.pull.is_none();
         let Some(document) = project.front_document().cloned() else { return };
-        let text = document.new.line(line);
-        let word = text[Buffer::new(text).word_at(column)].trim().to_string();
+        let text = match self.editing_here() {
+            Some(editing) => editing.editor.read(cx).text_of(line).to_string(),
+            None => document.new.line(line).to_string(),
+        };
+        let word = text[Buffer::new(&text).word_at(column)].trim().to_string();
         let running = self.helper.as_mut().filter(|helper| helper.state == State::Running);
         if let Some(helper) = running
             && on_disk
             && helper.server.language_of(&document.path).is_some()
             && let Some(client) = &mut helper.client
         {
-            let answer = client.definition(&document.path, line, utf16(text, column));
+            let answer = client.definition(&document.path, line, utf16(&text, column));
             helper._question = Some(cx.spawn(async move |this, cx| {
                 let found = answer.recv().await.ok().and_then(|answer| place(&answer));
                 this.update(cx, |this, cx| match found {

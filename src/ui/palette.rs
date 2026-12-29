@@ -274,6 +274,9 @@ impl Khana {
         (1..=document.new.lines.len()).contains(&number).then(|| {
             let to = path.clone();
             entry(format!("Go to line {number}"), move |this, _, cx| {
+                if let Some(editing) = this.editing_here() {
+                    return editing.editor.clone().update(cx, |editor, cx| editor.go_to(number - 1, 0, cx));
+                }
                 let want = Want::Line(number - 1);
                 if reading {
                     return this.code.update(cx, |code, cx| code.go(want, cx));
