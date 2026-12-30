@@ -9,6 +9,7 @@ mod kit;
 mod main_area;
 mod menu;
 mod notices;
+mod page;
 mod palette;
 mod project;
 mod pulls;
@@ -42,6 +43,7 @@ use self::bottom::Bottom;
 use self::code::{CodeEvent, CodeView, View};
 use self::editor::Editor;
 use self::kit::{CODE_SIZE, Look, UI_FONT, theme};
+use self::page::{Page, Unsaved};
 use self::project::{Project, Shown, Sort};
 use self::servers::Helper;
 use self::updates::{Step, Update};
@@ -151,6 +153,7 @@ struct Session {
     looked: Option<SystemTime>,
     /// The newer version it has found, which is not installed yet.
     newer: Option<Release>,
+    page: Option<Unsaved>,
 }
 
 impl Default for Session {
@@ -165,6 +168,7 @@ impl Default for Session {
             window: None,
             looked: None,
             newer: None,
+            page: None,
         }
     }
 }
@@ -238,6 +242,8 @@ pub struct Khana {
     notice: Option<SharedString>,
     code: Entity<CodeView>,
     editing: Option<Editing>,
+    /// The new file of a user without a project.
+    page: Option<Page>,
     rename: Option<Rename>,
     /// The command that waits for its new key.
     recording: Option<Command>,
@@ -322,6 +328,7 @@ impl Khana {
             notice: None,
             code,
             editing: None,
+            page: None,
             rename: None,
             recording: None,
             sample: Sample::default(),
@@ -351,6 +358,9 @@ impl Khana {
         for root in roots {
             let shown = shown.remove(&root).unwrap_or_default();
             khana.start_project(root, shown, window, cx);
+        }
+        if let Some(page) = session.page {
+            khana.open_page(page, window, cx);
         }
         khana.wake_terminal(cx);
         if live {
@@ -417,6 +427,12 @@ impl Khana {
     }
 
     fn save_session(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = self.write_session(cx) {
+            self.fail(format!("The session was not saved: {error:#}"), cx);
+        }
+    }
+
+    fn write_session(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
         self.leave(cx);
         let session = Session {
             workspace: self.workspace.clone(),
@@ -432,10 +448,9 @@ impl Khana {
             window: self.window,
             looked: self.looked,
             newer: self.update.as_ref().filter(|it| it.step == Step::Offered).map(|it| it.release.clone()),
+            page: self.page.as_ref().and_then(|page| page.unsaved(cx)),
         };
-        if let Err(error) = store::save(&self.data.join("session.json"), &session) {
-            self.fail(format!("The session was not saved: {error:#}"), cx);
-        }
+        store::save(&self.data.join("session.json"), &session)
     }
 
     pub fn change_settings(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
@@ -494,6 +509,7 @@ impl Khana {
             }
             Command::Action => self.open_palette(Mode::Actions, window, cx),
             Command::Open => self.open_folder(window, cx),
+            Command::New => self.new_page(window, cx),
             Command::CloseProject => {
                 if let Some(root) = self.workspace.open.clone() {
                     self.close_project(&root, window, cx);
@@ -507,6 +523,7 @@ impl Khana {
             Command::Restore => self.restore(cx),
             Command::Edit if self.editing_here().is_some() => self.finish_edit(cx),
             Command::Edit => self.start_edit(window, cx),
+            Command::Save if self.page_here().is_some() => self.save_page(false, cx),
             Command::Save => drop(self.save_edit(cx)),
             Command::Cancel => self.cancel_edit(cx),
             Command::Unified => self.set_view(View::Unified, cx),
@@ -636,6 +653,7 @@ impl Khana {
                     self.pick(&path, None, cx);
                 }
             }
+            Command::CloseTab if self.page_here().is_some() => self.close_page(window, cx),
             Command::CloseTab => {
                 let reading = self.current().filter(|it| it.pull.is_some());
                 if let Some(root) = reading.map(|project| project.root.clone()) {
@@ -722,7 +740,9 @@ impl Khana {
 
     /// Gives the keys back to the text the user writes in, after a search, a closed panel or a click.
     fn keep_writing(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editing) = self.editing_here().filter(|_| self.popup.is_none()) else { return };
+        let edit = self.editing_here().map(|editing| &editing.editor);
+        let editor = edit.or(self.page_here().map(|page| &page.editor));
+        let Some(editor) = editor.filter(|_| self.popup.is_none()) else { return };
         // A click on a button leaves the keys there. Somebody who has come with Tab wants them there.
         let on_button = || {
             let lists = [&self.tree_focus, &self.changes_focus];
@@ -732,7 +752,7 @@ impl Khana {
                 && !window.context_stack().iter().any(writes)
         };
         if self.focus.is_focused(window) || on_button() {
-            window.focus(&editing.editor.focus_handle(cx), cx);
+            window.focus(&editor.focus_handle(cx), cx);
         }
     }
 
@@ -918,7 +938,7 @@ impl Render for Khana {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, run: &Run, window, cx| this.run(run.0, window, cx)))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
-                this.ask_first(&this.roots(), window, cx, |_, _, cx| cx.quit());
+                this.ask_to_end(window, cx, |_, _, cx| cx.quit());
             }))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
@@ -1041,6 +1061,7 @@ fn bind_keys(keys: &Keys, cx: &mut App) {
             | Command::SidePanel
             | Command::Settings
             | Command::Open
+            | Command::New
             | Command::CloseProject
             | Command::NextProject
             | Command::PreviousProject
@@ -1174,7 +1195,7 @@ pub fn launch(paths: Vec<PathBuf>, first: Option<First>, cx: &mut App) {
             let khana = khana.clone();
             move |window, cx| {
                 khana.update(cx, |khana, cx| {
-                    khana.ask_first(&khana.roots(), window, cx, |_, window, _| window.remove_window());
+                    khana.ask_to_end(window, cx, |_, window, _| window.remove_window());
                 });
                 false
             }

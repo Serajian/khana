@@ -1,9 +1,10 @@
 //! The middle of the window: file tabs, the toolbar of the file and the file itself.
 
 use gpui::accesskit::Role;
-use gpui::{ClickEvent, Context, IntoElement, MouseButton, Window, div, prelude::*, px};
+use gpui::{ClickEvent, Context, Div, Entity, IntoElement, MouseButton, Window, div, prelude::*, px};
 
 use super::code::View;
+use super::editor::Editor;
 use super::header::with_key;
 use super::kit::{button, checkbox, icon_button, line, link, primary, segments, tap, theme, tip, zoom};
 use super::side::{file_name, status_color, status_letter};
@@ -12,6 +13,7 @@ use crate::core::document::Body;
 use crate::core::git::Status;
 use crate::core::review::Viewed;
 use crate::icons::Icon;
+use crate::theme::Theme;
 
 impl Khana {
     pub fn main_area(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -20,7 +22,10 @@ impl Khana {
         let file = reading || self.current().is_some_and(|project| project.shown.file.is_some());
         let area = div().id("main").role(Role::Main).flex_1().min_w_0().flex().flex_col().bg(t.bg);
         if self.workspace.open.is_none() {
-            return area.child(self.welcome(cx));
+            return match &self.page {
+                Some(page) => area.child(self.page_bar(page, cx)).child(self.writing(&page.editor, cx)),
+                None => area.child(self.welcome(cx)),
+            };
         }
         area.child(self.file_tabs(cx))
             .children(self.pull_bar(cx))
@@ -137,6 +142,25 @@ impl Khana {
                     .children(tabs),
             )
             .child(segments("view", 30., false, views, t))
+    }
+
+    /// The line over a file.
+    pub fn bar(&self, t: &Theme) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(14.))
+            .gap_y(px(6.))
+            .min_h(px(44.))
+            .pl(px(16.))
+            .pr(px(12.))
+            .py(px(5.))
+            .border_b_1()
+            .border_color(t.border)
+            .text_size(px(12.))
+            .text_color(t.muted)
     }
 
     fn toolbar(&self, _: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -274,21 +298,7 @@ impl Khana {
         });
         let edit = document.is_some_and(|document| document.can_edit()) && !editing;
         Some(
-            div()
-                .flex()
-                .flex_none()
-                .flex_wrap()
-                .items_center()
-                .gap_x(px(14.))
-                .gap_y(px(6.))
-                .min_h(px(44.))
-                .pl(px(16.))
-                .pr(px(12.))
-                .py(px(5.))
-                .border_b_1()
-                .border_color(t.border)
-                .text_size(px(12.))
-                .text_color(t.muted)
+            self.bar(t)
                 .child(line(crumb).max_w_full())
                 .child(div().flex_1())
                 .child(
@@ -331,13 +341,16 @@ impl Khana {
         )
     }
 
+    /// The text the user writes in. It begins where the text of the code view does.
+    fn writing(&self, editor: &Entity<Editor>, cx: &Context<Self>) -> Div {
+        div().flex_1().min_h_0().pt(px(8.)).pl(px(40. + 44. * zoom(cx))).child(editor.clone())
+    }
+
     fn file(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let area = div().flex_1().min_h_0().flex().flex_col();
         if let Some(editing) = self.editing_here() {
-            // Where the text of the code view begins.
-            let left = px(40. + 44. * zoom(cx));
-            return area.child(div().flex_1().min_h_0().pt(px(8.)).pl(left).child(editing.editor.clone()));
+            return area.child(self.writing(&editing.editor, cx));
         }
         let Some(project) = self.current() else { return area };
         let Some(document) = project.front_document() else {
@@ -439,7 +452,12 @@ impl Khana {
     /// The first thing a new user sees.
     fn welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open: super::Act = std::rc::Rc::new(|this, window, cx| this.open_folder(window, cx));
-        let key = self.settings.keys.text(Command::Open);
-        self.big_buttons("Open a project to start", vec![("Open a project folder", key, open)], cx)
+        let new: super::Act = std::rc::Rc::new(|this, window, cx| this.new_page(window, cx));
+        let keys = &self.settings.keys;
+        let buttons = vec![
+            ("Open a project folder", keys.text(Command::Open), open),
+            ("New file", keys.text(Command::New), new),
+        ];
+        self.big_buttons("Open a project to start", buttons, cx)
     }
 }

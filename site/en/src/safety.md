@@ -18,6 +18,8 @@ A pull request is fetched into that same folder. It creates no branch, no remote
 
 Before every write, Khana reads the file again and compares it with what was on your screen. If they differ, it writes nothing. The same holds when a file or folder of yours is in the way of one that has to come back.
 
+A [new file without a project](projects.md#new-file) goes only to the place you pick.
+
 **Commit** refuses while a merge has conflicts. If Git or one of your hooks stops a commit, your staged files are as they were before.
 
 ## The network
@@ -48,4 +50,4 @@ If you give Khana a token, it goes into the macOS keychain or into the Secret Se
 
 ## What it keeps
 
-Settings, the list of projects, your accepted changes and **Viewed** marks are in [one folder](settings.md#where-settings-are-kept). Delete it and Khana starts from the beginning. Your repositories do not notice.
+Settings, the list of projects, your accepted changes, **Viewed** marks and a new file you have not saved are in [one folder](settings.md#where-settings-are-kept). Delete it and Khana starts from the beginning. Your repositories do not notice.

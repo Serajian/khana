@@ -1747,3 +1747,152 @@ fn the_arrow_keys_move_the_file_after_an_edit_and_a_search(cx: &mut TestAppConte
     screen.keys("down");
     assert_eq!(top(&screen), before);
 }
+
+fn page(screen: &Screen) -> Option<String> {
+    let text = |khana: &Khana, cx: &gpui::App| Some(khana.page_here()?.editor.read(cx).text().to_string());
+    screen.khana.read_with(&screen.cx, text)
+}
+
+#[gpui::test]
+fn a_new_file_needs_no_project(cx: &mut TestAppContext) {
+    for keymap in [Keymap::JetBrains, Keymap::VsCode] {
+        let (data, folder) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let mut screen = Screen::open(&data, cx);
+        screen.act(|khana, cx| khana.change_settings(cx, |settings| settings.keys.keymap = keymap));
+        let keys = screen.get(|khana| khana.settings.keys.clone());
+        screen.keys(keys.key(Command::New));
+        assert_eq!(page(&screen).as_deref(), Some(""));
+        screen.cx.simulate_input("one");
+        screen.keys("enter");
+        screen.cx.simulate_input("two");
+        assert_eq!(page(&screen).as_deref(), Some("one\ntwo"));
+
+        // The first save asks for a place, and the next ones know it.
+        let file = folder.path().join("notes.md");
+        screen.keys(keys.key(Command::Save));
+        screen.cx.simulate_new_path_selection(|_| Some(file.clone()));
+        screen.settle();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo");
+        screen.cx.simulate_input("!");
+        screen.keys(keys.key(Command::Save));
+        assert!(!screen.cx.did_prompt_for_new_path());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo!");
+        // Nothing is left to ask about.
+        screen.keys(keys.key(Command::CloseTab));
+        assert!(!screen.cx.has_pending_prompt());
+        assert_eq!(page(&screen), None);
+    }
+}
+
+#[gpui::test]
+fn a_new_file_that_is_not_saved_waits(cx: &mut TestAppContext) {
+    let (project, data) = (two_changes(), TempDir::new().unwrap());
+    let mut screen = Screen::open(&data, cx);
+    screen.run(Command::New);
+    screen.cx.simulate_input("mine");
+    // Another new file does not take its place.
+    screen.run(Command::New);
+    assert_eq!(page(&screen).as_deref(), Some("mine"));
+
+    screen.add(&project);
+    assert_eq!((page(&screen), screen.file().as_deref()), (None, Some("a.go")));
+    screen.run(Command::New);
+    assert_eq!((page(&screen), screen.file().as_deref()), (None, Some("a.go")));
+    screen.run(Command::CloseProject);
+    assert_eq!(page(&screen).as_deref(), Some("mine"));
+
+    // The window closes right after the last letter.
+    let khana = screen.khana.clone();
+    screen.cx.simulate_input("!");
+    screen.cx.update(|window, cx| khana.update(cx, |khana, cx| khana.ask_to_end(window, cx, |_, _, _| {})));
+    let mut screen = Screen::open(&data, cx);
+    assert_eq!(page(&screen).as_deref(), Some("mine!"));
+    screen.cx.simulate_input("?");
+    assert_eq!(page(&screen).map(|text| text.len()), Some(6), "the keys go into the text");
+}
+
+#[gpui::test]
+fn a_new_file_is_not_closed_without_a_question(cx: &mut TestAppContext) {
+    let (data, folder) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let mut screen = Screen::open(&data, cx);
+    let close = |screen: &mut Screen, answer: &str| {
+        screen.run(Command::CloseTab);
+        screen.cx.simulate_prompt_answer(answer);
+        screen.settle();
+    };
+    screen.run(Command::New);
+    screen.run(Command::CloseTab);
+    assert_eq!((screen.cx.has_pending_prompt(), page(&screen)), (false, None));
+
+    screen.run(Command::New);
+    screen.cx.simulate_input("mine");
+    close(&mut screen, "Cancel");
+    assert_eq!(page(&screen).as_deref(), Some("mine"));
+    // Somebody who changes their mind in the dialog keeps the text.
+    close(&mut screen, "Save");
+    screen.cx.simulate_new_path_selection(|_| None);
+    screen.settle();
+    assert_eq!(page(&screen).as_deref(), Some("mine"));
+    close(&mut screen, "Save");
+    let file = folder.path().join("notes.md");
+    screen.cx.simulate_new_path_selection(|_| Some(file.clone()));
+    screen.settle();
+    assert_eq!((page(&screen), fs::read_to_string(&file).unwrap()), (None, "mine".to_string()));
+
+    screen.run(Command::New);
+    screen.cx.simulate_input("nothing");
+    close(&mut screen, "Do not save");
+    assert_eq!(page(&screen), None);
+    screen.act(|khana, cx| khana.save_session(cx));
+    assert_eq!(page(&Screen::open(&data, cx)), None);
+}
+
+#[gpui::test]
+fn a_new_file_does_not_overwrite_what_somebody_else_wrote(cx: &mut TestAppContext) {
+    let (data, folder) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (file, other) = (folder.path().join("notes.md"), folder.path().join("mine.md"));
+    let mut screen = Screen::open(&data, cx);
+    screen.run(Command::New);
+    screen.cx.simulate_input("mine");
+    screen.run(Command::Save);
+    screen.cx.simulate_new_path_selection(|_| Some(file.clone()));
+    screen.settle();
+    fs::write(&file, "agent").unwrap();
+    screen.cx.simulate_input("!");
+    screen.run(Command::Save);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "agent");
+    assert!(screen.get(|khana| khana.notice.as_ref().is_some_and(|it| it.contains("notes.md"))));
+    // The way out is another place.
+    screen.run(Command::Save);
+    screen.cx.simulate_new_path_selection(|_| Some(other.clone()));
+    screen.settle();
+    assert_eq!(fs::read_to_string(&other).unwrap(), "mine!");
+}
+
+#[gpui::test]
+fn khana_does_not_end_when_it_cannot_keep_a_new_file(cx: &mut TestAppContext) {
+    let (data, folder) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let mut screen = Screen::open(&data, cx);
+    screen.run(Command::New);
+    screen.cx.simulate_input("mine");
+    screen.settle();
+    // A folder in the place of the file: nothing can be written there.
+    let session = data.path().join("session.json");
+    let _ = fs::remove_file(&session);
+    fs::create_dir_all(session.join("in the way")).unwrap();
+    let ended = std::rc::Rc::new(std::cell::Cell::new(false));
+    let end = |screen: &mut Screen| {
+        let (khana, ended) = (screen.khana.clone(), ended.clone());
+        let act = move |_: &mut Khana, _: &mut gpui::Window, _: &mut gpui::Context<Khana>| ended.set(true);
+        screen.cx.update(|window, cx| khana.update(cx, |khana, cx| khana.ask_to_end(window, cx, act)));
+        screen.settle();
+    };
+    end(&mut screen);
+    assert!(!ended.get());
+    assert!(screen.get(|khana| khana.notice.as_ref().is_some_and(|it| it.contains("new file"))));
+    screen.run(Command::Save);
+    screen.cx.simulate_new_path_selection(|_| Some(folder.path().join("notes.md")));
+    screen.settle();
+    end(&mut screen);
+    assert!(ended.get());
+}

@@ -113,6 +113,22 @@ impl Khana {
         .detach();
     }
 
+    /// Asks the same before all of Khana ends. A new file has to be there again the next time.
+    pub fn ask_to_end(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.page.as_ref().is_some_and(|page| page.waits(cx))
+            && let Err(error) = self.write_session(cx)
+        {
+            return self
+                .fail(format!("Khana cannot keep your new file ({error:#}). Save or close it first."), cx);
+        }
+        self.ask_first(&self.roots(), window, cx, act);
+    }
+
     pub fn bottom_panel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let t = theme(cx);
         let bottom = self.bottom?;

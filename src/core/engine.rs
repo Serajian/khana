@@ -121,6 +121,16 @@ impl Engine {
     }
 }
 
+/// Writes a file that is in no project. `before` is what Khana has written there. Without it the user has
+/// just picked the place.
+pub fn save_alone(file: &Path, before: Option<&str>, text: &str) -> Result<()> {
+    if before.is_some_and(|before| fs::read(file).ok().as_deref() != Some(before.as_bytes())) {
+        bail!("{} {CHANGED}", file.display());
+    }
+    write(file, Some(text.as_bytes()), false)
+        .with_context(|| format!("{} could not be saved.", file.display()))
+}
+
 /// The files of a folder without git, and the folders left out.
 fn walk(root: &Path) -> (Vec<String>, Vec<String>) {
     let (mut files, mut ignored) = (Vec::new(), Vec::new());
