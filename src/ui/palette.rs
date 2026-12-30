@@ -370,6 +370,8 @@ impl Khana {
             if project.pull.is_some() {
                 all.push(run("Open the pull request in the browser", Command::Browser));
             }
+        } else {
+            all.push(run("New file", Command::New));
         }
         all.extend([
             run("View: Unified", Command::Unified).current(self.view == View::Unified),

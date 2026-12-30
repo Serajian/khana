@@ -166,7 +166,7 @@ impl Khana {
     }
 
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_first(&self.roots(), window, cx, |this, _, cx| {
+        self.ask_to_end(window, cx, |this, _, cx| {
             if let Some(place) = &this.place {
                 cx.set_restart_path(place.start());
                 cx.restart();

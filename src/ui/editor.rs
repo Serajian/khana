@@ -111,6 +111,15 @@ impl Editor {
         editor
     }
 
+    /// Colours the text the way the new name of its file asks for.
+    pub fn rename(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.lang = Lang::of(path);
+        self.spans.clear();
+        self.colouring = None;
+        self.colour(cx);
+        cx.notify();
+    }
+
     pub fn sized(mut self, size: f32, strong: bool) -> Self {
         self.font_size = px(size);
         self.strong = strong;

@@ -217,7 +217,7 @@ impl Khana {
                 )
                 .child(round("close", "Close window", Icon::CloseWindow).on_click(cx.listener(
                     |this, _, window, cx| {
-                        this.ask_first(&this.roots(), window, cx, |_, window, _| window.remove_window());
+                        this.ask_to_end(window, cx, |_, window, _| window.remove_window());
                     },
                 ))),
         )

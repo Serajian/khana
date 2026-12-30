@@ -102,6 +102,7 @@ You do not have to learn this list. Rest the mouse on a button and Khana shows i
 | Command | JetBrains, Mac | JetBrains, Linux | VS Code, Mac | VS Code, Linux |
 |---|---|---|---|---|
 | Open a project folder | `⌘O` | `Ctrl+O` | `⌘O` | `Ctrl+O` |
+| New file, when no project is open | `⌘N` | `Ctrl+N` | `⌘N` | `Ctrl+N` |
 | Close project | `⇧⌘W` | `Ctrl+Shift+F4` | `⌘K F` | `Ctrl+K F` |
 | Next project | `⌥⌘→` | `Alt+Shift+Right` | `⌥⌘→` | `Alt+Shift+Right` |
 | Previous project | `⌥⌘←` | `Alt+Shift+Left` | `⌥⌘←` | `Alt+Shift+Left` |
