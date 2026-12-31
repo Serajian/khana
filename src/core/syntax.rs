@@ -353,7 +353,6 @@ pub fn highlight(lang: Lang, text: &str) -> Vec<Span> {
     let mut highlighter = Highlighter::new();
     let events = highlighter.highlight(own, text.as_bytes(), None, None, |name| match name {
         "markdown_inline" => Some(markdown_inline()),
-        // shortcut: SQL inside a Markdown file stays plain, colour it here when that is missed.
         name => Lang::named(name).and_then(config),
     });
     let Ok(events) = events else { return Vec::new() };
@@ -373,6 +372,61 @@ pub fn highlight(lang: Lang, text: &str) -> Vec<Span> {
                 }
             }
             Err(_) => break,
+        }
+    }
+    if lang == Lang::Markdown {
+        spans.extend(sql_blocks(text));
+        spans.sort_by_key(|span| span.range.start);
+    }
+    spans
+}
+
+/// The colours of the SQL blocks in a Markdown file. SQL has no grammar that the highlighter could use there.
+fn sql_blocks(text: &str) -> Vec<Span> {
+    static BLOCKS: OnceLock<Query> = OnceLock::new();
+    let grammar: Language = tree_sitter_md::LANGUAGE.into();
+    let query = BLOCKS.get_or_init(|| {
+        let blocks = "(fenced_code_block (info_string (language) @name) (code_fence_content) @code)";
+        Query::new(&grammar, blocks)
+            .unwrap_or_else(|error| panic!("the query for code blocks is broken: {error}"))
+    });
+    let mut parser = Parser::new();
+    if parser.set_language(&grammar).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(text, None) else { return Vec::new() };
+    let mut spans = Vec::new();
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.matches(query, tree.root_node(), text.as_bytes());
+    while let Some(block) = matches.next() {
+        let [name, code] = block.captures() else { continue };
+        if Lang::named(&text[name.node.byte_range()]) != Some(Lang::Sql) {
+            continue;
+        }
+        let (start, end) = (code.node.start_byte(), code.node.end_byte());
+        // In a quote or a list every line starts with a mark that is not SQL.
+        let marks: Vec<_> = (code.node.children(&mut code.node.walk()))
+            .filter(|part| part.kind() == "block_continuation" && !part.byte_range().is_empty())
+            .map(|mark| mark.byte_range())
+            .collect();
+        let mut sql = text[start..end].to_string();
+        for mark in &marks {
+            sql.replace_range(mark.start - start..mark.end - start, &" ".repeat(mark.len()));
+        }
+        for Span { range, role } in sql::highlight(&sql) {
+            let (mut from, to) = (range.start + start, range.end + start);
+            for mark in &marks {
+                if mark.end <= from || to <= mark.start {
+                    continue;
+                }
+                if from < mark.start {
+                    spans.push(Span { range: from..mark.start, role });
+                }
+                from = mark.end;
+            }
+            if from < to {
+                spans.push(Span { range: from..to, role });
+            }
         }
     }
     spans
@@ -672,6 +726,40 @@ mod tests {
     #[test]
     fn broken_code_still_gets_colours() {
         assert_eq!(role(Lang::Go, "func (((\nreturn \"x\"\n}}}", "\"x\""), Some(Role::String));
+    }
+
+    #[test]
+    fn sql_in_markdown_is_coloured() {
+        let sql = "-- سلام\nSELECT count(*) FROM users\nWHERE note = 'a\nb';\n";
+        let words = |lang, text: &str| -> Vec<(String, Role)> {
+            let spans = highlight(lang, text);
+            assert!(spans.windows(2).all(|pair| pair[0].range.end <= pair[1].range.start), "{text:?}");
+            spans.into_iter().map(|span| (text[span.range].to_string(), span.role)).collect()
+        };
+        let alone = words(Lang::Sql, sql);
+        assert!(alone.contains(&("SELECT".into(), Role::Keyword)));
+
+        let text =
+            format!("# Title\n\n```sql\n{sql}```\n\nText with `code`.\n\n```SQL\n{sql}```\n\n## Next\n");
+        let found = words(Lang::Markdown, &text);
+        let count = alone.len();
+        let first = found.windows(count).position(|part| part == alone).expect("the first block");
+        let last = found.windows(count).rposition(|part| part == alone).expect("the second block");
+        assert!(first + count < last, "{found:?}");
+        assert!(found[..first].iter().any(|(word, _)| word.contains("Title")), "{found:?}");
+        assert!(found[first + count..last].iter().any(|(word, _)| word.contains("code")), "{found:?}");
+        assert!(found[last + count..].iter().any(|(word, _)| word.contains("Next")), "{found:?}");
+
+        // The marks of a quote are not a part of the text that goes over two lines.
+        let quote =
+            format!("```sql\n{sql}```\n").lines().map(|line| format!("> {line}\n")).collect::<String>();
+        let found = words(Lang::Markdown, &quote);
+        for part in [("SELECT", Role::Keyword), ("'a\n", Role::String), ("b'", Role::String)] {
+            assert!(found.contains(&(part.0.to_string(), part.1)), "{part:?} is missing in {found:?}");
+        }
+
+        // A block without a language, or in another one, is not SQL.
+        assert!(words(Lang::Markdown, "```\nSELECT 1\n```\n").iter().all(|(word, _)| word != "SELECT"));
     }
 
     #[test]
